@@ -1,0 +1,173 @@
+import 'package:material_ui/material_ui.dart';
+
+enum PriorityTone {
+  human,
+  replied,
+  urgent,
+  important,
+  general,
+  newsletter,
+  promo,
+}
+
+enum TriageAction {
+  done,
+  later,
+  unsub,
+  replied,
+}
+
+enum ViewMode {
+  stack,
+  list,
+  saved,
+}
+
+enum DataSourceMode {
+  demo,
+  gmail,
+}
+
+enum ToastTone {
+  neutral,
+  done,
+  later,
+  unsub,
+}
+
+class EmailItem {
+  const EmailItem({
+    required this.id,
+    required this.senderName,
+    required this.senderEmail,
+    required this.avatarInitials,
+    required this.avatarColor,
+    required this.timestamp,
+    required this.receivedAt,
+    required this.subject,
+    required this.body,
+    required this.isKnownContact,
+    required this.hasRepliedBefore,
+    required this.hasUnsubscribeHeader,
+    this.hasBulkHeader = false,
+    this.isTimeSensitive = false,
+    required this.suggestedVoiceNote,
+    this.source = DataSourceMode.demo,
+    this.gmailId,
+    this.threadId,
+    this.unsubscribeUrl,
+  });
+
+  final String id;
+  final String senderName;
+  final String senderEmail;
+  final String avatarInitials;
+  final Color avatarColor;
+  final String timestamp;
+  final int receivedAt;
+  final String subject;
+  final String body;
+  final bool isKnownContact;
+  final bool hasRepliedBefore;
+  final bool hasUnsubscribeHeader;
+  final bool hasBulkHeader;
+  final bool isTimeSensitive;
+  final String suggestedVoiceNote;
+  final DataSourceMode source;
+  final String? gmailId;
+  final String? threadId;
+  final String? unsubscribeUrl;
+}
+
+class PriorityResult {
+  const PriorityResult({
+    required this.tier,
+    required this.tierName,
+    required this.score,
+    required this.label,
+    required this.tone,
+    required this.reasons,
+  });
+
+  final int tier; // 1, 2, or 3
+  final String tierName;
+  final int score;
+  final String label;
+  final PriorityTone tone;
+  final List<String> reasons;
+}
+
+class ScoredEmail {
+  const ScoredEmail({
+    required this.item,
+    required this.priority,
+  });
+
+  final EmailItem item;
+  final PriorityResult priority;
+
+  String get id => item.id;
+  String get senderName => item.senderName;
+  String get senderEmail => item.senderEmail;
+  String get avatarInitials => item.avatarInitials;
+  Color get avatarColor => item.avatarColor;
+  String get timestamp => item.timestamp;
+  int get receivedAt => item.receivedAt;
+  String get subject => item.subject;
+  String get body => item.body;
+  String get suggestedVoiceNote => item.suggestedVoiceNote;
+  DataSourceMode get source => item.source;
+  String? get gmailId => item.gmailId;
+  String? get threadId => item.threadId;
+  String? get unsubscribeUrl => item.unsubscribeUrl;
+}
+
+class HistoryBatch {
+  const HistoryBatch({
+    required this.id,
+    required this.emails,
+    required this.action,
+    required this.timestamp,
+    this.replyPreview,
+    this.syncedToGmail = false,
+    this.fromSaved = false,
+    this.addedMutedSenders = const [],
+  });
+
+  final String id;
+  final List<ScoredEmail> emails;
+  final TriageAction action;
+  final int timestamp;
+  final String? replyPreview;
+  final bool syncedToGmail;
+  final bool fromSaved;
+  final List<String> addedMutedSenders;
+
+  Map<String, dynamic> toDemoJson() => {
+        'id': id,
+        'emailIds': emails.map((e) => e.id).toList(),
+        'action': action.name,
+        'timestamp': timestamp,
+        if (replyPreview != null) 'replyPreview': replyPreview,
+        if (fromSaved) 'fromSaved': true,
+        if (addedMutedSenders.isNotEmpty) 'addedMutedSenders': addedMutedSenders,
+      };
+}
+
+class ToastMessage {
+  const ToastMessage({
+    required this.id,
+    required this.text,
+    required this.tone,
+    this.canUndo = false,
+    this.actionLabel,
+    this.actionHref,
+  });
+
+  final String id;
+  final String text;
+  final ToastTone tone;
+  final bool canUndo;
+  final String? actionLabel;
+  final String? actionHref;
+}

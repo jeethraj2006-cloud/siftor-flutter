@@ -1,0 +1,1248 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../data/mock_emails.dart';
+import '../logic/email_priority_scorer.dart';
+import '../logic/gmail_service.dart';
+import '../models/email_models.dart';
+import '../theme/siftor_theme.dart';
+import '../widgets/bottom_action_bar.dart';
+import '../widgets/confirm_dialog.dart';
+import '../widgets/inbox_zero_view.dart';
+import '../widgets/list_view_panel.dart';
+import '../widgets/privacy_trust_card.dart';
+import '../widgets/saved_later_view.dart';
+import '../widgets/swipe_card_deck.dart';
+import '../widgets/toast_banner.dart';
+import '../widgets/voice_reply_sheet.dart';
+
+class SiftorHomeScreen extends StatefulWidget {
+  const SiftorHomeScreen({
+    super.key,
+    required this.isDarkMode,
+    required this.onToggleTheme,
+  });
+
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
+
+  @override
+  State<SiftorHomeScreen> createState() => _SiftorHomeScreenState();
+}
+
+class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
+  static const String _keyPrivacySeen = 'siftor_privacy_seen_v1';
+  static const String _keyDemoState = 'siftor_inbox_state_v2';
+  static const String _keySyncPref = 'siftor_sync_gmail_v1';
+  static const String _keyMuted = 'siftor_muted_senders_v1';
+
+  final GmailService _gmailService = GmailService();
+  late final List<ScoredEmail> _freshDemo;
+  late final Map<String, ScoredEmail> _demoById;
+
+  SharedPreferences? _prefs;
+  bool _hasSeenPrivacy = true; // Avoid flash before prefs load
+  bool _privacyDialogOpen = false;
+
+  ViewMode _viewMode = ViewMode.stack;
+  String? _focusedEmailId;
+  Set<String> _selectedIds = <String>{};
+  String _listSearchQuery = '';
+
+  DataSourceMode _sourceMode = DataSourceMode.demo;
+  String? _gmailEmail;
+  String? _gmailError;
+  bool _isConnectingGmail = false;
+  bool _isLoadingGmail = false;
+  bool _syncGmailActions = true;
+  List<String> _mutedSenders = [];
+  int _gmailFetchGen = 0;
+
+  late List<ScoredEmail> _activeEmails;
+  List<ScoredEmail> _savedForLater = [];
+  List<ScoredEmail> _archivedEmails = [];
+  List<ScoredEmail> _unsubEmails = [];
+  List<HistoryBatch> _history = [];
+
+  PendingCardExit? _pendingExit;
+  ToastMessage? _toast;
+  Timer? _toastTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _freshDemo = defaultPriorityScorer.sortInbox(kDemoMockEmails);
+    _demoById = {for (final e in _freshDemo) e.id: e};
+    _activeEmails = List<ScoredEmail>.from(_freshDemo);
+    _loadPrefs();
+  }
+
+  @override
+  void dispose() {
+    _toastTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+
+    final seen = prefs.getBool(_keyPrivacySeen) ?? false;
+    final sync = prefs.getBool(_keySyncPref) ?? true;
+    final muted = prefs.getStringList(_keyMuted) ?? const <String>[];
+    final demoState = _decodeDemoState(prefs.getString(_keyDemoState));
+
+    setState(() {
+      _prefs = prefs;
+      _hasSeenPrivacy = seen;
+      _syncGmailActions = sync;
+      _mutedSenders = List<String>.from(muted);
+      _activeEmails = demoState.active;
+      _savedForLater = demoState.saved;
+      _archivedEmails = demoState.archived;
+      _unsubEmails = demoState.unsub;
+      _history = demoState.history;
+    });
+
+    if (!seen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_privacyDialogOpen) {
+          _openPrivacyModal();
+        }
+      });
+    }
+  }
+
+  ({
+    List<ScoredEmail> active,
+    List<ScoredEmail> saved,
+    List<ScoredEmail> archived,
+    List<ScoredEmail> unsub,
+    List<HistoryBatch> history,
+  }) _decodeDemoState(String? raw) {
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        List<ScoredEmail> hydrate(String key) {
+          final ids = (decoded[key] as List<dynamic>? ?? const [])
+              .whereType<String>()
+              .toList();
+          return ids
+              .map((id) => _demoById[id])
+              .whereType<ScoredEmail>()
+              .toList();
+        }
+
+        final active = EmailPriorityScorer.sortScoredByTierAndTime(
+          hydrate('activeIds'),
+        );
+        final saved = hydrate('savedIds');
+        final archived = hydrate('archivedIds');
+        final unsub = hydrate('unsubIds');
+        final history = <HistoryBatch>[];
+        for (final entry in (decoded['history'] as List<dynamic>? ?? const [])) {
+          if (entry is! Map<String, dynamic>) continue;
+          final emails = (entry['emailIds'] as List<dynamic>? ?? const [])
+              .whereType<String>()
+              .map((id) => _demoById[id])
+              .whereType<ScoredEmail>()
+              .toList();
+          if (emails.isEmpty) continue;
+          final actionName = entry['action'] as String? ?? 'done';
+          final action = TriageAction.values.firstWhere(
+            (a) => a.name == actionName,
+            orElse: () => TriageAction.done,
+          );
+          history.add(
+            HistoryBatch(
+              id: entry['id'] as String? ?? '${DateTime.now().millisecondsSinceEpoch}',
+              emails: emails,
+              action: action,
+              timestamp: (entry['timestamp'] as num?)?.toInt() ?? 0,
+              replyPreview: entry['replyPreview'] as String?,
+              fromSaved: entry['fromSaved'] == true,
+              addedMutedSenders:
+                  (entry['addedMutedSenders'] as List<dynamic>? ?? const [])
+                      .whereType<String>()
+                      .toList(),
+            ),
+          );
+        }
+        return (
+          active: active,
+          saved: saved,
+          archived: archived,
+          unsub: unsub,
+          history: history,
+        );
+      } catch (_) {
+        // Fall through to fresh demo state
+      }
+    }
+    return (
+      active: List<ScoredEmail>.from(_freshDemo),
+      saved: <ScoredEmail>[],
+      archived: <ScoredEmail>[],
+      unsub: <ScoredEmail>[],
+      history: <HistoryBatch>[],
+    );
+  }
+
+  void _persistDemoStateIfNeeded() {
+    if (_sourceMode != DataSourceMode.demo || _prefs == null) return;
+    final payload = {
+      'activeIds': _activeEmails.map((e) => e.id).toList(),
+      'savedIds': _savedForLater.map((e) => e.id).toList(),
+      'archivedIds': _archivedEmails.map((e) => e.id).toList(),
+      'unsubIds': _unsubEmails.map((e) => e.id).toList(),
+      'history': _history.map((h) => h.toDemoJson()).toList(),
+    };
+    _prefs!.setString(_keyDemoState, jsonEncode(payload));
+  }
+
+  void _showToast(
+    String text,
+    ToastTone tone, {
+    bool canUndo = false,
+    String? actionLabel,
+    String? actionHref,
+  }) {
+    _toastTimer?.cancel();
+    setState(() {
+      _toast = ToastMessage(
+        id: '${DateTime.now().microsecondsSinceEpoch}',
+        text: text,
+        tone: tone,
+        canUndo: canUndo,
+        actionLabel: actionLabel,
+        actionHref: actionHref,
+      );
+    });
+    final duration = Duration(milliseconds: actionHref != null ? 5500 : 3200);
+    _toastTimer = Timer(duration, () {
+      if (mounted) {
+        setState(() => _toast = null);
+      }
+    });
+  }
+
+  List<ScoredEmail> get _stackCards {
+    if (_focusedEmailId == null) return _activeEmails;
+    final idx = _activeEmails.indexWhere((e) => e.id == _focusedEmailId);
+    if (idx <= 0) return _activeEmails;
+    final target = _activeEmails[idx];
+    return [target, ..._activeEmails.where((e) => e.id != _focusedEmailId)];
+  }
+
+  void _markPrivacySeen() {
+    setState(() => _hasSeenPrivacy = true);
+    _prefs?.setBool(_keyPrivacySeen, true);
+  }
+
+  void _reloadDemoInbox() {
+    _gmailFetchGen += 1;
+    final demoSenders =
+        _freshDemo.map((e) => e.senderEmail.toLowerCase()).toSet();
+    setState(() {
+      _sourceMode = DataSourceMode.demo;
+      _gmailEmail = null;
+      _gmailError = null;
+      _isLoadingGmail = false;
+      _activeEmails = List<ScoredEmail>.from(_freshDemo);
+      _savedForLater = [];
+      _archivedEmails = [];
+      _unsubEmails = [];
+      _history = [];
+      _mutedSenders =
+          _mutedSenders.where((a) => !demoSenders.contains(a)).toList();
+      _pendingExit = null;
+      _focusedEmailId = null;
+      _selectedIds = <String>{};
+      _listSearchQuery = '';
+      _viewMode = ViewMode.stack;
+    });
+    _prefs?.setStringList(_keyMuted, _mutedSenders);
+    _persistDemoStateIfNeeded();
+    _showToast('Loaded 12 emails sorted across 3 tiers', ToastTone.neutral);
+  }
+
+  Future<void> _handleDisconnectGmail() async {
+    _gmailFetchGen += 1;
+    await _gmailService.disconnect();
+    if (!mounted) return;
+    final demo = _decodeDemoState(_prefs?.getString(_keyDemoState));
+    setState(() {
+      _sourceMode = DataSourceMode.demo;
+      _gmailEmail = null;
+      _gmailError = null;
+      _isLoadingGmail = false;
+      _pendingExit = null;
+      _focusedEmailId = null;
+      _selectedIds = <String>{};
+      _listSearchQuery = '';
+      _activeEmails = demo.active;
+      _savedForLater = demo.saved;
+      _archivedEmails = demo.archived;
+      _unsubEmails = demo.unsub;
+      _history = demo.history;
+      _viewMode = ViewMode.stack;
+    });
+    _showToast('Disconnected Gmail · Switched to Demo Mode', ToastTone.neutral);
+  }
+
+  Future<void> _loadGmailInbox({required VoidCallback onSuccessClose}) async {
+    final gen = ++_gmailFetchGen;
+    setState(() {
+      _isLoadingGmail = true;
+      _gmailError = null;
+    });
+    try {
+      final resp = await _gmailService.fetchInbox(maxResults: 25);
+      if (!mounted || gen != _gmailFetchGen) return;
+      final sorted = defaultPriorityScorer.sortInbox(resp.messages);
+      setState(() {
+        _sourceMode = DataSourceMode.gmail;
+        _gmailEmail = resp.email;
+        _activeEmails = sorted;
+        _savedForLater = [];
+        _archivedEmails = [];
+        _unsubEmails = [];
+        _history = [];
+        _pendingExit = null;
+        _focusedEmailId = null;
+        _selectedIds = <String>{};
+        _listSearchQuery = '';
+        _viewMode = ViewMode.stack;
+      });
+      _markPrivacySeen();
+      onSuccessClose();
+      _showToast(
+        sorted.isEmpty
+            ? 'Connected — your Gmail inbox is empty!'
+            : 'Loaded ${sorted.length} Gmail ${sorted.length == 1 ? 'message' : 'messages'}',
+        ToastTone.done,
+      );
+    } on GmailAuthException catch (err) {
+      if (!mounted || gen != _gmailFetchGen) return;
+      setState(() => _gmailError = err.message);
+      _showToast(err.message, ToastTone.unsub);
+    } catch (err) {
+      if (!mounted || gen != _gmailFetchGen) return;
+      final msg = 'Failed to load Gmail messages: $err';
+      setState(() => _gmailError = msg);
+      _showToast(msg, ToastTone.unsub);
+    } finally {
+      if (mounted && gen == _gmailFetchGen) {
+        setState(() => _isLoadingGmail = false);
+      }
+    }
+  }
+
+  void _openPrivacyModal() {
+    if (_privacyDialogOpen) return;
+    _privacyDialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return PrivacyTrustDialog(
+              isFirstLaunch: !_hasSeenPrivacy,
+              isConnected: _sourceMode == DataSourceMode.gmail,
+              gmailEmail: _gmailEmail,
+              gmailError: _gmailError,
+              isConnectingGmail: _isConnectingGmail,
+              isLoadingGmail: _isLoadingGmail,
+              syncGmailActions: _syncGmailActions,
+              mutedCount: _mutedSenders.length,
+              onToggleSyncGmailActions: () {
+                setState(() => _syncGmailActions = !_syncGmailActions);
+                setModalState(() {});
+                _prefs?.setBool(_keySyncPref, _syncGmailActions);
+              },
+              onConnectGmail: () async {
+                setState(() {
+                  _isConnectingGmail = true;
+                  _gmailError = null;
+                });
+                setModalState(() {});
+                try {
+                  await _gmailService.signIn();
+                  if (!mounted) return;
+                  await _loadGmailInbox(
+                    onSuccessClose: () {
+                      if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+                        Navigator.of(dialogCtx).pop();
+                      }
+                    },
+                  );
+                } on GmailAuthException catch (err) {
+                  if (!mounted) return;
+                  setState(() => _gmailError = err.message);
+                } catch (err) {
+                  if (!mounted) return;
+                  setState(() => _gmailError = 'Google sign-in failed: $err');
+                } finally {
+                  if (mounted) {
+                    setState(() => _isConnectingGmail = false);
+                    if (ctx.mounted) setModalState(() {});
+                  }
+                }
+              },
+              onDisconnectGmail: () async {
+                await _handleDisconnectGmail();
+                if (ctx.mounted) setModalState(() {});
+              },
+              onRefreshGmail: () async {
+                setModalState(() {});
+                await _loadGmailInbox(onSuccessClose: () {});
+                if (ctx.mounted) setModalState(() {});
+              },
+              onTryDemoMode: () {
+                if (_sourceMode == DataSourceMode.gmail) {
+                  unawaited(_gmailService.disconnect());
+                }
+                _markPrivacySeen();
+                if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+                  Navigator.of(dialogCtx).pop();
+                }
+                _reloadDemoInbox();
+              },
+              onDismiss: () {
+                _markPrivacySeen();
+                if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+                  Navigator.of(dialogCtx).pop();
+                }
+              },
+            );
+          },
+        );
+      },
+    ).whenComplete(() {
+      _privacyDialogOpen = false;
+      _markPrivacySeen();
+    });
+  }
+
+  Future<void> _executeBatchAction(
+    List<ScoredEmail> emails,
+    TriageAction action, {
+    required bool isBulk,
+  }) async {
+    if (emails.isEmpty) return;
+    final targetIds = emails.map((e) => e.id).toSet();
+    final gmailTargets = emails
+        .where((e) => e.source == DataSourceMode.gmail && e.gmailId != null)
+        .toList();
+    final shouldSyncGmail = _sourceMode == DataSourceMode.gmail &&
+        _syncGmailActions &&
+        (action == TriageAction.done || action == TriageAction.unsub) &&
+        gmailTargets.isNotEmpty;
+
+    final prevActive = List<ScoredEmail>.from(_activeEmails);
+    final prevArchived = List<ScoredEmail>.from(_archivedEmails);
+    final prevSaved = List<ScoredEmail>.from(_savedForLater);
+    final prevUnsub = List<ScoredEmail>.from(_unsubEmails);
+    final prevMuted = List<String>.from(_mutedSenders);
+
+    final existingMutedSet = _mutedSenders.toSet();
+    final addedMuted = action == TriageAction.unsub
+        ? emails
+            .map((e) => e.senderEmail.toLowerCase())
+            .where((addr) => !existingMutedSet.contains(addr))
+            .toSet()
+            .toList()
+        : <String>[];
+
+    setState(() {
+      _activeEmails =
+          _activeEmails.where((e) => !targetIds.contains(e.id)).toList();
+      if (_focusedEmailId != null && targetIds.contains(_focusedEmailId)) {
+        _focusedEmailId = null;
+      }
+      _selectedIds = _selectedIds.difference(targetIds);
+
+      if (action == TriageAction.done) {
+        _archivedEmails = [
+          ...emails,
+          ..._archivedEmails.where((e) => !targetIds.contains(e.id)),
+        ];
+      } else if (action == TriageAction.later) {
+        _savedForLater = [
+          ...emails,
+          ..._savedForLater.where((e) => !targetIds.contains(e.id)),
+        ];
+      } else {
+        _unsubEmails = [
+          ...emails,
+          ..._unsubEmails.where((e) => !targetIds.contains(e.id)),
+        ];
+        if (addedMuted.isNotEmpty) {
+          _mutedSenders = {..._mutedSenders, ...addedMuted}.toList();
+        }
+      }
+    });
+
+    if (shouldSyncGmail) {
+      try {
+        await Future.wait(
+          gmailTargets.map((e) => _gmailService.archiveMessage(e.gmailId!)),
+        );
+      } catch (err) {
+        if (!mounted) return;
+        setState(() {
+          _activeEmails = prevActive;
+          _archivedEmails = prevArchived;
+          _savedForLater = prevSaved;
+          _unsubEmails = prevUnsub;
+          _mutedSenders = prevMuted;
+        });
+        _showToast('$err', ToastTone.unsub);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _history = [
+        HistoryBatch(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          emails: emails,
+          action: action,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          syncedToGmail: shouldSyncGmail,
+          addedMutedSenders: addedMuted,
+        ),
+        ..._history,
+      ];
+    });
+    _prefs?.setStringList(_keyMuted, _mutedSenders);
+    _persistDemoStateIfNeeded();
+
+    if (action == TriageAction.done) {
+      _showToast(
+        isBulk
+            ? 'Archived ${emails.length} ${emails.length == 1 ? 'email' : 'emails'}${shouldSyncGmail ? ' in Gmail' : ''}'
+            : 'Archived · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
+        ToastTone.done,
+        canUndo: true,
+      );
+    } else if (action == TriageAction.later) {
+      _showToast(
+        isBulk
+            ? 'Saved ${emails.length} locally for Later'
+            : 'Saved for Later · ${emails.first.senderName}',
+        ToastTone.later,
+        canUndo: true,
+      );
+    } else {
+      final unsubUrl = !isBulk ? emails.first.unsubscribeUrl : null;
+      _showToast(
+        isBulk
+            ? 'Muted ${emails.length} ${emails.length == 1 ? 'sender' : 'senders'}'
+            : 'Muted · ${emails.first.senderName}',
+        ToastTone.unsub,
+        canUndo: true,
+        actionLabel: unsubUrl != null ? 'Unsub link' : null,
+        actionHref: unsubUrl,
+      );
+    }
+  }
+
+  Future<void> _handleBulkAction(
+    TriageAction action,
+    List<String> targetIds,
+  ) async {
+    final idSet = targetIds.toSet();
+    final batch = _activeEmails.where((e) => idSet.contains(e.id)).toList();
+    if (batch.isEmpty) return;
+
+    if (_sourceMode == DataSourceMode.gmail &&
+        _syncGmailActions &&
+        (action == TriageAction.done || action == TriageAction.unsub)) {
+      final ok = await showSiftorConfirmDialog(
+        context: context,
+        title: action == TriageAction.done
+            ? 'Archive ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'}?'
+            : 'Archive & mute ${batch.length} ${batch.length == 1 ? 'sender' : 'senders'}?',
+        description: action == TriageAction.done
+            ? 'This removes the INBOX label from these messages in your Gmail account. You can Undo right afterward.'
+            : 'This removes the INBOX label from these messages in Gmail and marks their senders as muted locally in Siftor.',
+        confirmLabel: action == TriageAction.done ? 'Archive' : 'Archive & Mute',
+        isDanger: action == TriageAction.unsub,
+      );
+      if (!ok || !mounted) return;
+    }
+
+    await _executeBatchAction(batch, action, isBulk: true);
+  }
+
+  void _triggerButtonSwipe(TriageAction action) {
+    final cards = _stackCards;
+    if (cards.isEmpty || _pendingExit != null) return;
+    setState(() {
+      _pendingExit = PendingCardExit(emailId: cards.first.id, direction: action);
+    });
+  }
+
+  Future<void> _handleUndo() async {
+    if (_history.isEmpty || _pendingExit != null) return;
+    final last = _history.first;
+    final restoredIds = last.emails.map((e) => e.id).toSet();
+
+    if (last.syncedToGmail &&
+        (last.action == TriageAction.done ||
+            last.action == TriageAction.unsub)) {
+      try {
+        await Future.wait(
+          last.emails
+              .where((e) => e.gmailId != null)
+              .map((e) => _gmailService.unarchiveMessage(e.gmailId!)),
+        );
+      } catch (err) {
+        if (mounted) _showToast('$err', ToastTone.unsub);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _history = _history.sublist(1);
+      _archivedEmails =
+          _archivedEmails.where((e) => !restoredIds.contains(e.id)).toList();
+      _savedForLater =
+          _savedForLater.where((e) => !restoredIds.contains(e.id)).toList();
+      _unsubEmails =
+          _unsubEmails.where((e) => !restoredIds.contains(e.id)).toList();
+
+      if (last.addedMutedSenders.isNotEmpty) {
+        final remove = last.addedMutedSenders.toSet();
+        _mutedSenders =
+            _mutedSenders.where((a) => !remove.contains(a)).toList();
+      }
+
+      if (last.fromSaved) {
+        _savedForLater = [
+          ...last.emails,
+          ..._savedForLater.where((e) => !restoredIds.contains(e.id)),
+        ];
+      } else {
+        _activeEmails = EmailPriorityScorer.sortScoredByTierAndTime([
+          ...last.emails,
+          ..._activeEmails.where((e) => !restoredIds.contains(e.id)),
+        ]);
+        _focusedEmailId = last.emails.length == 1 ? last.emails.first.id : null;
+      }
+    });
+    _prefs?.setStringList(_keyMuted, _mutedSenders);
+    _persistDemoStateIfNeeded();
+
+    if (last.fromSaved) {
+      _showToast('Restored to Later · ${last.emails.first.senderName}',
+          ToastTone.neutral);
+    } else if (last.emails.length == 1) {
+      _showToast('Restored · ${last.emails.first.senderName}', ToastTone.neutral);
+    } else {
+      _showToast('Restored ${last.emails.length} emails', ToastTone.neutral);
+    }
+  }
+
+  void _openVoiceReply(bool autoRecord) {
+    final cards = _stackCards;
+    if (cards.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => VoiceReplySheet(
+        email: cards.first,
+        autoStartRecording: autoRecord,
+        onSendReply: _handleSendReply,
+      ),
+    );
+  }
+
+  Future<void> _handleSendReply(ScoredEmail email, String draft) async {
+    final isLive = _sourceMode == DataSourceMode.gmail &&
+        _syncGmailActions &&
+        email.gmailId != null;
+
+    if (isLive) {
+      final ok = await showSiftorConfirmDialog(
+        context: context,
+        title: 'Send reply to ${email.senderName}?',
+        description:
+            'Siftor will send this email through your Gmail account (${email.senderEmail}) and archive the original message.',
+        confirmLabel: 'Send Reply',
+      );
+      if (!ok || !mounted) return;
+      try {
+        await _gmailService.sendReply(
+          to: email.senderEmail,
+          subject: email.subject,
+          body: draft,
+          threadId: email.threadId,
+        );
+        await _gmailService.archiveMessage(email.gmailId!);
+      } catch (err) {
+        if (mounted) _showToast('$err', ToastTone.unsub);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _activeEmails = _activeEmails.where((e) => e.id != email.id).toList();
+      if (_focusedEmailId == email.id) _focusedEmailId = null;
+      _archivedEmails = [
+        email,
+        ..._archivedEmails.where((e) => e.id != email.id),
+      ];
+      _history = [
+        HistoryBatch(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          emails: [email],
+          action: TriageAction.replied,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          replyPreview: draft,
+          syncedToGmail: isLive,
+        ),
+        ..._history,
+      ];
+    });
+    _persistDemoStateIfNeeded();
+
+    _showToast(
+      isLive
+          ? 'Sent via Gmail to ${email.senderName}'
+          : 'Reply sent to ${email.senderName}',
+      ToastTone.done,
+      canUndo: !isLive,
+    );
+  }
+
+  void _handleMoveSavedToStack(ScoredEmail email) {
+    setState(() {
+      _savedForLater = _savedForLater.where((e) => e.id != email.id).toList();
+      _activeEmails = EmailPriorityScorer.sortScoredByTierAndTime([
+        email,
+        ..._activeEmails.where((e) => e.id != email.id),
+      ]);
+      _focusedEmailId = email.id;
+      _viewMode = ViewMode.stack;
+    });
+    _persistDemoStateIfNeeded();
+    _showToast('Moved to Stack · ${email.senderName}', ToastTone.neutral);
+  }
+
+  Future<void> _handleArchiveSaved(ScoredEmail email) async {
+    final shouldSync = _sourceMode == DataSourceMode.gmail &&
+        _syncGmailActions &&
+        email.gmailId != null;
+    if (shouldSync) {
+      try {
+        await _gmailService.archiveMessage(email.gmailId!);
+      } catch (err) {
+        if (mounted) _showToast('$err', ToastTone.unsub);
+        return;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _savedForLater = _savedForLater.where((e) => e.id != email.id).toList();
+      _archivedEmails = [
+        email,
+        ..._archivedEmails.where((e) => e.id != email.id),
+      ];
+      _history = [
+        HistoryBatch(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          emails: [email],
+          action: TriageAction.done,
+          timestamp: DateTime.now().millisecondsSinceEpoch,
+          syncedToGmail: shouldSync,
+          fromSaved: true,
+        ),
+        ..._history,
+      ];
+    });
+    _persistDemoStateIfNeeded();
+    _showToast(
+      'Archived · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
+      ToastTone.done,
+      canUndo: true,
+    );
+  }
+
+  void _switchView(ViewMode next) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (next != ViewMode.list) _selectedIds = <String>{};
+      _viewMode = next;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    final stackCards = _stackCards;
+    final cleared = _archivedEmails.length + _unsubEmails.length;
+    final muted = _unsubEmails.length;
+    final minutesSaved =
+        cleared == 0 ? 0 : math.max(1, ((cleared * 28 + muted * 45) / 60).round());
+    final showBulkBar = _viewMode == ViewMode.list && _selectedIds.isNotEmpty;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: widget.isDarkMode
+          ? SystemUiOverlayStyle.light.copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: c.background,
+            )
+          : SystemUiOverlayStyle.dark.copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: c.background,
+            ),
+      child: Scaffold(
+        backgroundColor: c.background,
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Column(
+                children: [
+                  // Sticky Editorial Top App Bar
+                  Container(
+                    decoration: BoxDecoration(
+                      color: c.background,
+                      border: Border(
+                        bottom: BorderSide(color: c.border, width: 1),
+                      ),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                Text(
+                                  'Siftor',
+                                  style: SiftorTypography.serif(
+                                    size: 27,
+                                    height: 1.0,
+                                    color: c.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(width: 9),
+                                Text(
+                                  _isLoadingGmail
+                                      ? '...'
+                                      : '${_activeEmails.length} LEFT',
+                                  style: SiftorTypography.mono(
+                                    size: 10.5,
+                                    weight: FontWeight.w500,
+                                    letterSpacing: 0.85,
+                                    color: c.textMuted,
+                                    tabular: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                // Saved for Later toggle with count
+                                _HeaderIconButton(
+                                  active: _viewMode == ViewMode.saved,
+                                  activeBorder: c.later.withValues(alpha: 0.45),
+                                  activeBg: c.later.withValues(alpha: 0.14),
+                                  activeFg: c.laterText,
+                                  onTap: () => _switchView(
+                                    _viewMode == ViewMode.saved
+                                        ? ViewMode.stack
+                                        : ViewMode.saved,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.schedule_rounded,
+                                        size: 16,
+                                        color: _viewMode == ViewMode.saved
+                                            ? c.laterText
+                                            : c.textMuted,
+                                      ),
+                                      if (_savedForLater.isNotEmpty) ...[
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          '${_savedForLater.length}',
+                                          style: SiftorTypography.mono(
+                                            size: 10.5,
+                                            weight: FontWeight.w600,
+                                            letterSpacing: 0,
+                                            color: c.laterText,
+                                            tabular: true,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                // Light / Dark mode toggle
+                                _HeaderIconButton(
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    widget.onToggleTheme();
+                                  },
+                                  child: Icon(
+                                    widget.isDarkMode
+                                        ? Icons.wb_sunny_outlined
+                                        : Icons.dark_mode_outlined,
+                                    size: 17,
+                                    color: c.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                // Zero-Server Privacy & Gmail Settings
+                                _HeaderIconButton(
+                                  active: _sourceMode == DataSourceMode.gmail,
+                                  activeBorder: c.done.withValues(alpha: 0.45),
+                                  activeBg: c.done.withValues(alpha: 0.12),
+                                  activeFg: c.doneText,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _openPrivacyModal();
+                                  },
+                                  child: Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 17,
+                                    color: _sourceMode == DataSourceMode.gmail
+                                        ? c.doneText
+                                        : c.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        // Full-width segmented STACK | LIST toggle
+                        Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: c.border, width: 1),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _SegmentTab(
+                                  icon: Icons.layers_outlined,
+                                  label: 'STACK',
+                                  active: _viewMode == ViewMode.stack,
+                                  onTap: () => _switchView(ViewMode.stack),
+                                ),
+                              ),
+                              Expanded(
+                                child: _SegmentTab(
+                                  icon: Icons.view_list_outlined,
+                                  label: 'LIST',
+                                  active: _viewMode == ViewMode.list,
+                                  onTap: () => _switchView(ViewMode.list),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Main Content Stage
+                  Expanded(
+                    child: _isLoadingGmail
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 42,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.surface,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: c.border),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    CircularProgressIndicator(
+                                      color: c.accent,
+                                      strokeWidth: 2.5,
+                                    ),
+                                    const SizedBox(height: 18),
+                                    Text(
+                                      'Loading your Gmail inbox...',
+                                      style: SiftorTypography.serif(
+                                        size: 24,
+                                        color: c.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Fetching the latest 25 messages and sorting locally on your device.',
+                                      textAlign: TextAlign.center,
+                                      style: SiftorTypography.sans(
+                                        size: 12.5,
+                                        color: c.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          )
+                        : _viewMode == ViewMode.saved
+                            ? SavedLaterView(
+                                items: _savedForLater,
+                                onMoveToStack: _handleMoveSavedToStack,
+                                onArchive: _handleArchiveSaved,
+                                onBackToStack: () => _switchView(ViewMode.stack),
+                              )
+                            : _activeEmails.isEmpty
+                                ? InboxZeroView(
+                                    sourceMode: _sourceMode,
+                                    emailsCleared: cleared,
+                                    newslettersMuted: muted,
+                                    estimatedMinutesSaved: minutesSaved,
+                                    savedCount: _savedForLater.length,
+                                    onReloadDemo: _reloadDemoInbox,
+                                    onRefreshGmail: () =>
+                                        _loadGmailInbox(onSuccessClose: () {}),
+                                    onOpenSaved: () =>
+                                        _switchView(ViewMode.saved),
+                                  )
+                                : _viewMode == ViewMode.list
+                                    ? ListViewPanel(
+                                        emails: _activeEmails,
+                                        searchQuery: _listSearchQuery,
+                                        onSearchQueryChange: (q) =>
+                                            setState(() => _listSearchQuery = q),
+                                        selectedIds: _selectedIds,
+                                        onToggleSelect: (id) {
+                                          setState(() {
+                                            final next =
+                                                Set<String>.from(_selectedIds);
+                                            if (!next.remove(id)) next.add(id);
+                                            _selectedIds = next;
+                                          });
+                                        },
+                                        onSetSelectedIds: (ids) =>
+                                            setState(() => _selectedIds = ids),
+                                        onClearSelection: () => setState(
+                                            () => _selectedIds = <String>{}),
+                                        onOpenInStack: (email) {
+                                          setState(() {
+                                            _selectedIds = <String>{};
+                                            _focusedEmailId = email.id;
+                                            _viewMode = ViewMode.stack;
+                                          });
+                                        },
+                                        onBulkAction: _handleBulkAction,
+                                      )
+                                    : Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          14,
+                                          14,
+                                          14,
+                                          16,
+                                        ),
+                                        child: Column(
+                                          children: [
+                                            Expanded(
+                                              child: Center(
+                                                child: ConstrainedBox(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                    maxWidth: 440,
+                                                  ),
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      bottom: 18,
+                                                    ),
+                                                    child: SwipeCardDeck(
+                                                      cards: stackCards,
+                                                      pendingExit: _pendingExit,
+                                                      onSwipeCommit:
+                                                          (email, action) {
+                                                        _executeBatchAction(
+                                                          [email],
+                                                          action,
+                                                          isBulk: false,
+                                                        );
+                                                      },
+                                                      onClearPendingExit: () {
+                                                        if (mounted) {
+                                                          setState(() =>
+                                                              _pendingExit =
+                                                                  null);
+                                                        }
+                                                      },
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 14),
+                                            ConstrainedBox(
+                                              constraints:
+                                                  const BoxConstraints(
+                                                maxWidth: 440,
+                                              ),
+                                              child: BottomActionBar(
+                                                canUndo: _history.isNotEmpty &&
+                                                    _pendingExit == null,
+                                                hasActiveCard:
+                                                    stackCards.isNotEmpty,
+                                                onUndo: _handleUndo,
+                                                onAction: _triggerButtonSwipe,
+                                                onOpenVoiceReply:
+                                                    _openVoiceReply,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                  ),
+                ],
+              ),
+
+              // Floating non-blocking Toast positioned above bottom controls
+              if (_toast != null)
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: showBulkBar
+                      ? 122
+                      : (_viewMode == ViewMode.stack &&
+                              _activeEmails.isNotEmpty)
+                          ? 86
+                          : 18,
+                  child: Center(
+                    child: ToastBanner(
+                      toast: _toast!,
+                      onUndo: _history.isNotEmpty ? _handleUndo : null,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderIconButton extends StatelessWidget {
+  const _HeaderIconButton({
+    required this.child,
+    required this.onTap,
+    this.active = false,
+    this.activeBorder,
+    this.activeBg,
+    this.activeFg,
+  });
+
+  final Widget child;
+  final VoidCallback onTap;
+  final bool active;
+  final Color? activeBorder;
+  final Color? activeBg;
+  final Color? activeFg;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return Material(
+      color: active ? (activeBg ?? c.surface) : c.surface,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          constraints: const BoxConstraints(minWidth: 36),
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active ? (activeBorder ?? c.accent) : c.border,
+              width: 1,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentTab extends StatelessWidget {
+  const _SegmentTab({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    final fg = active ? SiftorColors.paperOffWhite : c.textMuted;
+
+    return Material(
+      color: active ? c.accent : Colors.transparent,
+      borderRadius: BorderRadius.circular(6),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onTap,
+        child: SizedBox(
+          height: 32,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: SiftorTypography.mono(
+                  size: 10.5,
+                  weight: FontWeight.w600,
+                  letterSpacing: 0.9,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

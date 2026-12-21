@@ -1,0 +1,471 @@
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:googleapis/gmail/v1.dart' as gmail;
+import 'package:html/parser.dart' as html_parser;
+import 'package:http/http.dart' as http;
+
+import '../models/email_models.dart';
+
+/// Registered Android OAuth 2.0 Client ID in Google Cloud Console:
+/// Package name: com.jeeth.siftor
+/// Keystore SHA-1: B9:C4:0A:D3:6B:56:08:DB:1D:83:69:47:F2:1F:31:CE:18:9F:E8:81
+///
+/// On Android, Google Play Services resolves the OAuth client automatically
+/// from the matching package name + signing SHA-1 certificate, so this constant
+/// is kept here as documentation (never passed as serverClientId).
+const String kAndroidOAuthClientId =
+    '1009909565046-t704cg538garl2v44vuobgji34vdqgqp.apps.googleusercontent.com';
+
+const String kGmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
+
+const List<Color> _kAvatarPalette = [
+  Color(0xFF2E6F4E), // sage green
+  Color(0xFF3F5E7A), // muted slate blue
+  Color(0xFF8C5A3C), // warm walnut
+  Color(0xFF5A6B5D), // olive slate
+  Color(0xFF9C6A1A), // ochre
+  Color(0xFF7D4B3A), // sienna
+  Color(0xFF4A5866), // iron blue
+  Color(0xFF6B6860), // warm stone
+  Color(0xFF9E3424), // brick red
+  Color(0xFF3B423D), // deep moss
+];
+
+class GmailAuthException implements Exception {
+  const GmailAuthException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+class _GoogleAuthHttpClient extends http.BaseClient {
+  _GoogleAuthHttpClient(this._headers);
+
+  final Map<String, String> _headers;
+  final http.Client _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    request.headers.addAll(_headers);
+    return _inner.send(request);
+  }
+
+  @override
+  void close() {
+    _inner.close();
+  }
+}
+
+class GmailService {
+  GmailService()
+      : _googleSignIn = GoogleSignIn(
+          scopes: const [kGmailModifyScope],
+        );
+
+  final GoogleSignIn _googleSignIn;
+
+  // Strict in-memory session cache (never written to SharedPreferences or disk)
+  GoogleSignInAccount? _account;
+  Map<String, String>? _authHeaders;
+
+  bool get isConnected => _account != null && _authHeaders != null;
+  String? get connectedEmail => _account?.email;
+
+  Future<String> signIn() async {
+    try {
+      final account = await _googleSignIn.signIn();
+      if (account == null) {
+        throw const GmailAuthException(
+          'Google sign-in was cancelled before completing.',
+        );
+      }
+      final hasScope = await _googleSignIn.requestScopes(
+        const [kGmailModifyScope],
+      );
+      if (!hasScope) {
+        throw const GmailAuthException(
+          'Gmail modify permission was denied. Please grant access to triage your inbox.',
+        );
+      }
+      final headers = await account.authHeaders;
+      _account = account;
+      _authHeaders = headers;
+      return account.email;
+    } on GmailAuthException {
+      rethrow;
+    } catch (err) {
+      throw GmailAuthException(
+        'Google sign-in failed: $err',
+      );
+    }
+  }
+
+  Future<void> disconnect() async {
+    _authHeaders = null;
+    _account = null;
+    try {
+      await _googleSignIn.disconnect();
+    } catch (_) {
+      try {
+        await _googleSignIn.signOut();
+      } catch (_) {
+        // Ignore sign-out errors
+      }
+    }
+  }
+
+  Future<T> _withApi<T>(Future<T> Function(gmail.GmailApi api) run) async {
+    final account = _account;
+    if (account == null) {
+      throw const GmailAuthException(
+        'Your Gmail session expired. Please reconnect.',
+        statusCode: 401,
+      );
+    }
+    final headers = await account.authHeaders;
+    _authHeaders = headers;
+    final client = _GoogleAuthHttpClient(headers);
+    try {
+      final api = gmail.GmailApi(client);
+      return await run(api);
+    } on gmail.DetailedApiRequestError catch (err) {
+      if (err.status == 401) {
+        _authHeaders = null;
+        throw const GmailAuthException(
+          'Your Gmail session expired. Please reconnect.',
+          statusCode: 401,
+        );
+      }
+      throw GmailAuthException(
+        err.message ?? 'Gmail API error (${err.status}).',
+        statusCode: err.status,
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<({String email, List<EmailItem> messages})> fetchInbox({
+    int maxResults = 25,
+  }) async {
+    return _withApi((api) async {
+      final profile = await api.users.getProfile('me');
+      final profileEmail = profile.emailAddress ?? connectedEmail ?? 'Gmail';
+
+      final listResp = await api.users.messages.list(
+        'me',
+        q: 'in:inbox',
+        maxResults: maxResults,
+      );
+      final ids = (listResp.messages ?? const [])
+          .map((m) => m.id)
+          .whereType<String>()
+          .toList();
+      if (ids.isEmpty) {
+        return (email: profileEmail, messages: <EmailItem>[]);
+      }
+
+      final results = <EmailItem>[];
+      const chunkSize = 6;
+      for (var i = 0; i < ids.length; i += chunkSize) {
+        final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
+        final chunk = ids.sublist(i, end);
+        final fetched = await Future.wait(
+          chunk.map(
+            (id) => api.users.messages.get('me', id, format: 'full'),
+          ),
+        );
+        for (final msg in fetched) {
+          results.add(_mapMessageToEmailItem(msg));
+        }
+      }
+      return (email: profileEmail, messages: results);
+    });
+  }
+
+  Future<void> archiveMessage(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(removeLabelIds: ['INBOX']),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  Future<void> unarchiveMessage(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(addLabelIds: ['INBOX']),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  Future<void> sendReply({
+    required String to,
+    required String subject,
+    required String body,
+    String? threadId,
+  }) async {
+    final safeTo = to.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    final safeSubject = subject.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    final replySubject = RegExp(r'^re:', caseSensitive: false).hasMatch(safeSubject)
+        ? safeSubject
+        : 'Re: $safeSubject';
+
+    final rawMime = [
+      'To: $safeTo',
+      'Subject: $replySubject',
+      'Content-Type: text/plain; charset="UTF-8"',
+      'MIME-Version: 1.0',
+      '',
+      body,
+    ].join('\r\n');
+
+    final encoded = base64Url.encode(utf8.encode(rawMime)).replaceAll('=', '');
+
+    await _withApi((api) async {
+      await api.users.messages.send(
+        gmail.Message(
+          raw: encoded,
+          threadId: threadId,
+        ),
+        'me',
+      );
+    });
+  }
+
+  static String _header(List<gmail.MessagePartHeader>? headers, String name) {
+    if (headers == null) return '';
+    final target = name.toLowerCase();
+    for (final h in headers) {
+      if ((h.name ?? '').toLowerCase() == target) {
+        return (h.value ?? '').trim();
+      }
+    }
+    return '';
+  }
+
+  static ({String name, String email}) _parseSender(String rawFrom) {
+    final cleaned = rawFrom.trim();
+    final angleMatch = RegExp(r'^(.*?)<([^>]+)>$').firstMatch(cleaned);
+    if (angleMatch != null) {
+      final email = angleMatch.group(2)!.trim();
+      final rawName = angleMatch
+          .group(1)!
+          .trim()
+          .replaceAll(RegExp(r'^["\x27]|["\x27]$'), '');
+      return (
+        name: rawName.isNotEmpty ? rawName : email.split('@').first,
+        email: email,
+      );
+    }
+    if (cleaned.contains('@')) {
+      return (name: cleaned.split('@').first, email: cleaned);
+    }
+    return (
+      name: cleaned.isNotEmpty ? cleaned : 'Unknown Sender',
+      email: cleaned.isNotEmpty ? cleaned : 'unknown@sender',
+    );
+  }
+
+  static String _buildInitials(String name) {
+    final parts = name
+        .replaceAll(RegExp(r'[^a-zA-Z0-9\s]'), ' ')
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '??';
+    if (parts.length == 1) {
+      final p = parts.first;
+      return p.substring(0, p.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  static Color _pickAvatarColor(String seed) {
+    var hash = 0;
+    for (var i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.codeUnitAt(i)) & 0x7FFFFFFF;
+    }
+    return _kAvatarPalette[hash % _kAvatarPalette.length];
+  }
+
+  static String _formatTimestamp(int epochMs) {
+    if (epochMs <= 0) return 'Recent';
+    final date = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    final now = DateTime.now();
+    final sameDay = date.year == now.year &&
+        date.month == now.month &&
+        date.day == now.day;
+    if (sameDay) {
+      final hour12 = date.hour % 12 == 0 ? 12 : date.hour % 12;
+      final minute = date.minute.toString().padLeft(2, '0');
+      final period = date.hour >= 12 ? 'PM' : 'AM';
+      return '$hour12:$minute $period';
+    }
+    final yesterday = now.subtract(const Duration(days: 1));
+    if (date.year == yesterday.year &&
+        date.month == yesterday.month &&
+        date.day == yesterday.day) {
+      return 'Yesterday';
+    }
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[date.month - 1]} ${date.day}';
+  }
+
+  static String _decodeBase64Url(String encoded) {
+    try {
+      final normalized = encoded.replaceAll('-', '+').replaceAll('_', '/');
+      final padLen = (4 - (normalized.length % 4)) % 4;
+      final padded = normalized + ('=' * padLen);
+      return utf8.decode(base64.decode(padded), allowMalformed: true);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String? _findPartBody(gmail.MessagePart? part, String mimeType) {
+    if (part == null) return null;
+    final partMime = (part.mimeType ?? '').toLowerCase();
+    final data = part.body?.data;
+    if (partMime == mimeType.toLowerCase() && data != null && data.isNotEmpty) {
+      final decoded = _decodeBase64Url(data);
+      if (decoded.trim().isNotEmpty) return decoded;
+    }
+    final children = part.parts;
+    if (children != null) {
+      for (final child in children) {
+        final found = _findPartBody(child, mimeType);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  static String _stripHtml(String rawHtml) {
+    final doc = html_parser.parse(rawHtml);
+    doc
+        .querySelectorAll('script, style, head, noscript')
+        .forEach((node) => node.remove());
+    final text = doc.body?.text ?? doc.documentElement?.text ?? '';
+    return text
+        .replaceAll('\r\n', '\n')
+        .replaceAll(RegExp(r'[ \t]+\n'), '\n')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+  }
+
+  static String? _extractUnsubscribeUrl(String headerValue) {
+    if (headerValue.isEmpty) return null;
+    final matches = RegExp(r'<([^>]+)>').allMatches(headerValue);
+    final candidates = matches.isNotEmpty
+        ? matches.map((m) => m.group(1)!.trim()).toList()
+        : [headerValue.trim()];
+    for (final c in candidates) {
+      if (RegExp(r'^https://', caseSensitive: false).hasMatch(c)) return c;
+    }
+    for (final c in candidates) {
+      if (RegExp(r'^mailto:', caseSensitive: false).hasMatch(c)) return c;
+    }
+    return null;
+  }
+
+  static EmailItem _mapMessageToEmailItem(gmail.Message msg) {
+    final headers = msg.payload?.headers;
+    final fromHeader = _header(headers, 'From');
+    final subjectHeader = _header(headers, 'Subject');
+    final subject = subjectHeader.isNotEmpty ? subjectHeader : '(No subject)';
+    final unsubHeader = _header(headers, 'List-Unsubscribe');
+    final listIdHeader = _header(headers, 'List-Id');
+    final precedenceHeader = _header(headers, 'Precedence').toLowerCase();
+
+    final sender = _parseSender(fromHeader);
+    final internalMs = int.tryParse(msg.internalDate ?? '');
+    final receivedAt = (internalMs != null && internalMs > 0)
+        ? internalMs
+        : DateTime.now().millisecondsSinceEpoch;
+
+    final hasUnsubHeader = unsubHeader.isNotEmpty;
+    final hasBulkHeader = listIdHeader.isNotEmpty ||
+        precedenceHeader == 'bulk' ||
+        precedenceHeader == 'list';
+
+    final plain = _findPartBody(msg.payload, 'text/plain');
+    final rawHtml = _findPartBody(msg.payload, 'text/html');
+    String body;
+    if (plain != null && plain.trim().isNotEmpty) {
+      body = plain
+          .replaceAll('\r\n', '\n')
+          .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+          .trim();
+    } else if (rawHtml != null && rawHtml.trim().isNotEmpty) {
+      body = _stripHtml(rawHtml);
+    } else if ((msg.snippet ?? '').trim().isNotEmpty) {
+      body = _stripHtml(msg.snippet!);
+    } else {
+      body = '(No preview available)';
+    }
+    if (body.length > 3500) {
+      body = body.substring(0, 3500);
+    }
+
+    final lowerEmail = sender.email.toLowerCase();
+    final looksAutomated = RegExp(
+      r'no[-_]?reply|donotreply|newsletter|updates|notifications|digest|marketing|promo|deals|alerts|billing|support',
+      caseSensitive: false,
+    ).hasMatch(lowerEmail);
+    final labelIds = msg.labelIds ?? const <String>[];
+    final isPersonal = labelIds.contains('CATEGORY_PERSONAL');
+    final isPromoOrSocial = labelIds.contains('CATEGORY_PROMOTIONS') ||
+        labelIds.contains('CATEGORY_SOCIAL');
+
+    final isKnownContact = !hasUnsubHeader &&
+        !hasBulkHeader &&
+        !looksAutomated &&
+        !isPromoOrSocial &&
+        isPersonal;
+
+    return EmailItem(
+      id: 'gmail-${msg.id ?? receivedAt}',
+      gmailId: msg.id,
+      threadId: msg.threadId,
+      source: DataSourceMode.gmail,
+      senderName: sender.name,
+      senderEmail: sender.email,
+      avatarInitials: _buildInitials(sender.name),
+      avatarColor: _pickAvatarColor(sender.email),
+      timestamp: _formatTimestamp(receivedAt),
+      receivedAt: receivedAt,
+      subject: subject,
+      body: body,
+      isKnownContact: isKnownContact,
+      hasRepliedBefore: false,
+      hasUnsubscribeHeader: hasUnsubHeader,
+      hasBulkHeader: hasBulkHeader || isPromoOrSocial,
+      unsubscribeUrl: _extractUnsubscribeUrl(unsubHeader),
+      suggestedVoiceNote: 'thanks for sending this over, I will follow up shortly',
+    );
+  }
+}
