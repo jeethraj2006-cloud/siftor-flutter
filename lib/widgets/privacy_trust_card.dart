@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../config/studio_promos.dart';
 import '../theme/siftor_theme.dart';
 
 class GoogleLogoMark extends StatelessWidget {
@@ -114,6 +115,7 @@ class PrivacyTrustDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
+    final studioApps = getVisibleStudioApps();
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -559,6 +561,145 @@ class PrivacyTrustDialog extends StatelessWidget {
                       ),
                     ),
                   ),
+
+                  // Slot B: Compact Studio & Tools row list at the bottom of the sheet
+                  if (studioApps.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    Divider(height: 1, thickness: 1, color: c.border),
+                    const SizedBox(height: 18),
+                    Text(
+                      'STUDIO & TOOLS',
+                      style: SiftorTypography.mono(
+                        size: 10,
+                        weight: FontWeight.w600,
+                        letterSpacing: 0.8,
+                        color: c.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: c.surfaceDeep.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: c.border, width: 1),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: Column(
+                          children: [
+                            for (var i = 0; i < studioApps.length; i++) ...[
+                              InkWell(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  openStudioPromoUri(studioApps[i].safeUri);
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    studioApps[i].name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style:
+                                                        SiftorTypography.serif(
+                                                      size: 19,
+                                                      height: 1.15,
+                                                      color: c.textPrimary,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (studioApps[i].badge !=
+                                                        null &&
+                                                    studioApps[i]
+                                                        .badge!
+                                                        .isNotEmpty) ...[
+                                                  const SizedBox(width: 8),
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: c.accent
+                                                          .withValues(
+                                                        alpha: 0.10,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        4,
+                                                      ),
+                                                      border: Border.all(
+                                                        color: c.accent
+                                                            .withValues(
+                                                          alpha: 0.35,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      studioApps[i]
+                                                          .badge!
+                                                          .toUpperCase(),
+                                                      style:
+                                                          SiftorTypography.mono(
+                                                        size: 9,
+                                                        weight: FontWeight.w600,
+                                                        letterSpacing: 0.7,
+                                                        color: c.accentText,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              studioApps[i].tagline,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: SiftorTypography.sans(
+                                                size: 12,
+                                                color: c.textMuted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Icon(
+                                        Icons.north_east_rounded,
+                                        size: 16,
+                                        color: c.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              if (i < studioApps.length - 1)
+                                Divider(
+                                  height: 1,
+                                  thickness: 1,
+                                  color: c.border,
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

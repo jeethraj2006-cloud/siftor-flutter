@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../config/studio_promos.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 
@@ -30,13 +31,11 @@ class InboxZeroView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
     final isGmail = sourceMode == DataSourceMode.gmail;
+    final visibleStudioApps = getVisibleStudioApps();
+    final featuredStudioApp =
+        visibleStudioApps.isNotEmpty ? visibleStudioApps.first : null;
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Container(
+    final cardContent = Container(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 38),
             decoration: BoxDecoration(
               color: c.surface,
@@ -228,6 +227,129 @@ class InboxZeroView extends StatelessWidget {
                 ],
               ],
             ),
+          );
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              cardContent,
+              if (featuredStudioApp != null) ...[
+                const SizedBox(height: 14),
+                // Slot A: Quiet editorial studio card strictly below stats and reload action
+                Material(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      openStudioPromoUri(featuredStudioApp.safeUri);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 16,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: c.border, width: 1),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'MORE FROM THE STUDIO',
+                                      style: SiftorTypography.mono(
+                                        size: 10,
+                                        weight: FontWeight.w500,
+                                        letterSpacing: 0.8,
+                                        color: c.textMuted,
+                                      ),
+                                    ),
+                                    if (featuredStudioApp.badge != null &&
+                                        featuredStudioApp.badge!.isNotEmpty)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: c.accent.withValues(alpha: 0.10),
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(
+                                            color: c.accent.withValues(alpha: 0.35),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          featuredStudioApp.badge!.toUpperCase(),
+                                          style: SiftorTypography.mono(
+                                            size: 9,
+                                            weight: FontWeight.w600,
+                                            letterSpacing: 0.7,
+                                            color: c.accentText,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  featuredStudioApp.name,
+                                  style: SiftorTypography.serif(
+                                    size: 23,
+                                    height: 1.15,
+                                    color: c.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  featuredStudioApp.tagline,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: SiftorTypography.sans(
+                                    size: 12,
+                                    color: c.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Container(
+                            width: 32,
+                            height: 32,
+                            margin: const EdgeInsets.only(top: 2),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: c.border, width: 1),
+                            ),
+                            child: Icon(
+                              Icons.north_east_rounded,
+                              size: 16,
+                              color: c.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),

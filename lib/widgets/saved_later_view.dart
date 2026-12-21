@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../config/studio_promos.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'priority_badge.dart';
@@ -22,6 +23,7 @@ class SavedLaterView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
+    final studioFooterUri = getStudioFooterUri();
 
     if (items.isEmpty) {
       return Center(
@@ -288,6 +290,31 @@ class SavedLaterView extends StatelessWidget {
             ),
           ),
         ),
+        // Slot C: Subtle single-line studio attribution link below the last item
+        if (studioFooterUri != null) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                openStudioPromoUri(studioFooterUri);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Text(
+                  'BUILT BY SIFTOR STUDIO →',
+                  style: SiftorTypography.mono(
+                    size: 10.5,
+                    weight: FontWeight.w500,
+                    letterSpacing: 0.8,
+                    color: c.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }

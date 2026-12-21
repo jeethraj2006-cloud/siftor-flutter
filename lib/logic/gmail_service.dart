@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
@@ -62,12 +63,10 @@ class _GoogleAuthHttpClient extends http.BaseClient {
 }
 
 class GmailService {
-  GmailService()
-      : _googleSignIn = GoogleSignIn(
-          scopes: const [kGmailModifyScope],
-        );
+  GmailService();
 
-  final GoogleSignIn _googleSignIn;
+  // Lazily initialized so Web Demo Mode never crashes on missing Web Client ID
+  GoogleSignIn? _googleSignIn;
 
   // Strict in-memory session cache (never written to SharedPreferences or disk)
   GoogleSignInAccount? _account;
@@ -76,15 +75,27 @@ class GmailService {
   bool get isConnected => _account != null && _authHeaders != null;
   String? get connectedEmail => _account?.email;
 
+  GoogleSignIn _getOrCreateSignIn() {
+    return _googleSignIn ??= GoogleSignIn(
+      scopes: const [kGmailModifyScope],
+    );
+  }
+
   Future<String> signIn() async {
+    if (kIsWeb) {
+      throw const GmailAuthException(
+        'Live Gmail sign-in in Web preview requires a Web OAuth Client ID. Use Demo Mode here, or test live Gmail on the Android APK.',
+      );
+    }
     try {
-      final account = await _googleSignIn.signIn();
+      final signInClient = _getOrCreateSignIn();
+      final account = await signInClient.signIn();
       if (account == null) {
         throw const GmailAuthException(
           'Google sign-in was cancelled before completing.',
         );
       }
-      final hasScope = await _googleSignIn.requestScopes(
+      final hasScope = await signInClient.requestScopes(
         const [kGmailModifyScope],
       );
       if (!hasScope) {
@@ -108,11 +119,13 @@ class GmailService {
   Future<void> disconnect() async {
     _authHeaders = null;
     _account = null;
+    final signInClient = _googleSignIn;
+    if (signInClient == null) return;
     try {
-      await _googleSignIn.disconnect();
+      await signInClient.disconnect();
     } catch (_) {
       try {
-        await _googleSignIn.signOut();
+        await signInClient.signOut();
       } catch (_) {
         // Ignore sign-out errors
       }
