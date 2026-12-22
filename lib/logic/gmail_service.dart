@@ -4,10 +4,10 @@ import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
-import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 
 import '../models/email_models.dart';
+import 'email_link_parser.dart';
 
 /// Registered Android OAuth 2.0 Client ID in Google Cloud Console:
 /// Package name: com.jeeth.siftor
@@ -508,19 +508,6 @@ class GmailService {
     return null;
   }
 
-  static String _stripHtml(String rawHtml) {
-    final doc = html_parser.parse(rawHtml);
-    doc
-        .querySelectorAll('script, style, head, noscript')
-        .forEach((node) => node.remove());
-    final text = doc.body?.text ?? doc.documentElement?.text ?? '';
-    return text
-        .replaceAll('\r\n', '\n')
-        .replaceAll(RegExp(r'[ \t]+\n'), '\n')
-        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-        .trim();
-  }
-
   static String? _extractUnsubscribeUrl(String headerValue) {
     if (headerValue.isEmpty) return null;
     final matches = RegExp(r'<([^>]+)>').allMatches(headerValue);
@@ -563,20 +550,25 @@ class GmailService {
     final plain = _findPartBody(msg.payload, 'text/plain');
     final rawHtml = _findPartBody(msg.payload, 'text/html');
     String body;
+    List<EmailBodyLink> bodyLinks = const [];
     if (plain != null && plain.trim().isNotEmpty) {
       body = plain
           .replaceAll('\r\n', '\n')
           .replaceAll(RegExp(r'\n{3,}'), '\n\n')
           .trim();
+      if (body.length > 3500) {
+        body = body.substring(0, 3500);
+      }
     } else if (rawHtml != null && rawHtml.trim().isNotEmpty) {
-      body = _stripHtml(rawHtml);
+      final extracted = extractHtmlTextAndLinks(rawHtml, maxLength: 3500);
+      body = extracted.text;
+      bodyLinks = extracted.links;
     } else if ((msg.snippet ?? '').trim().isNotEmpty) {
-      body = _stripHtml(msg.snippet!);
+      final extracted = extractHtmlTextAndLinks(msg.snippet!, maxLength: 3500);
+      body = extracted.text;
+      bodyLinks = extracted.links;
     } else {
       body = '(No preview available)';
-    }
-    if (body.length > 3500) {
-      body = body.substring(0, 3500);
     }
 
     final labelIds = msg.labelIds ?? const <String>[];
@@ -596,6 +588,7 @@ class GmailService {
       receivedAt: receivedAt,
       subject: subject,
       body: body,
+      bodyLinks: bodyLinks,
       isKnownContact: false,
       hasRepliedBefore: hasRepliedBefore,
       isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),

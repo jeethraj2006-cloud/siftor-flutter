@@ -35,6 +35,18 @@ enum ToastTone {
   unsub,
 }
 
+class EmailBodyLink {
+  const EmailBodyLink({
+    required this.start,
+    required this.end,
+    required this.url,
+  });
+
+  final int start;
+  final int end;
+  final String url;
+}
+
 class EmailItem {
   const EmailItem({
     required this.id,
@@ -46,6 +58,7 @@ class EmailItem {
     required this.receivedAt,
     required this.subject,
     required this.body,
+    this.bodyLinks = const [],
     required this.isKnownContact,
     required this.hasRepliedBefore,
     required this.hasUnsubscribeHeader,
@@ -68,6 +81,7 @@ class EmailItem {
   final int receivedAt;
   final String subject;
   final String body;
+  final List<EmailBodyLink> bodyLinks;
   final bool isKnownContact;
   final bool hasRepliedBefore;
   final bool hasUnsubscribeHeader;
@@ -120,6 +134,7 @@ class ScoredEmail {
   int get receivedAt => item.receivedAt;
   String get subject => item.subject;
   String get body => item.body;
+  List<EmailBodyLink> get bodyLinks => item.bodyLinks;
   String get suggestedVoiceNote => item.suggestedVoiceNote;
   DataSourceMode get source => item.source;
   String? get gmailId => item.gmailId;

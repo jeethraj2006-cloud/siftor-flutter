@@ -1,8 +1,11 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../logic/email_link_parser.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'priority_badge.dart';
@@ -24,12 +27,14 @@ class SwipeCardDeck extends StatefulWidget {
     required this.pendingExit,
     required this.onSwipeCommit,
     required this.onClearPendingExit,
+    this.onOpenLink,
   });
 
   final List<ScoredEmail> cards;
   final PendingCardExit? pendingExit;
   final void Function(ScoredEmail email, TriageAction action) onSwipeCommit;
   final VoidCallback onClearPendingExit;
+  final Future<void> Function(Uri uri)? onOpenLink;
 
   @override
   State<SwipeCardDeck> createState() => _SwipeCardDeckState();
@@ -274,6 +279,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
           leftProgress: isTop ? leftProgress : 0,
           downProgress: isTop ? downProgress : 0,
           bodyScrollController: isTop ? _bodyScrollController : null,
+          onOpenLink: widget.onOpenLink,
           onHeaderVerticalDragStart: isTop
               ? (_) {
                   if (_exitDirection != null) return;
@@ -343,6 +349,7 @@ class _EmailCard extends StatelessWidget {
     required this.leftProgress,
     required this.downProgress,
     this.bodyScrollController,
+    this.onOpenLink,
     this.onHeaderVerticalDragStart,
     this.onHeaderVerticalDragUpdate,
     this.onHeaderVerticalDragEnd,
@@ -355,6 +362,7 @@ class _EmailCard extends StatelessWidget {
   final double leftProgress;
   final double downProgress;
   final ScrollController? bodyScrollController;
+  final Future<void> Function(Uri uri)? onOpenLink;
   final GestureDragStartCallback? onHeaderVerticalDragStart;
   final GestureDragUpdateCallback? onHeaderVerticalDragUpdate;
   final GestureDragEndCallback? onHeaderVerticalDragEnd;
@@ -363,11 +371,16 @@ class _EmailCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
-    final paragraphs = email.body
-        .split('\n\n')
-        .map((p) => p.trim())
-        .where((p) => p.isNotEmpty)
-        .toList();
+    final paragraphs = <({int offset, String text})>[];
+    var searchFrom = 0;
+    for (final raw in email.body.split('\n\n')) {
+      final rawStart = searchFrom;
+      searchFrom += raw.length + 2;
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final leadingTrim = raw.indexOf(trimmed);
+      paragraphs.add((offset: rawStart + leadingTrim, text: trimmed));
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -523,13 +536,24 @@ class _EmailCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         for (var i = 0; i < paragraphs.length; i++) ...[
-                          SelectableText(
-                            paragraphs[i],
+                          _LinkedParagraph(
+                            text: paragraphs[i].text,
+                            offset: paragraphs[i].offset,
+                            htmlLinks: email.bodyLinks,
                             style: SiftorTypography.sans(
                               size: 14.5,
                               height: 1.66,
                               color: c.textBody,
                             ),
+                            linkStyle: SiftorTypography.sans(
+                              size: 14.5,
+                              height: 1.66,
+                              color: c.accentText,
+                            ).copyWith(
+                              decoration: TextDecoration.underline,
+                              decorationColor: c.accentText.withValues(alpha: 0.7),
+                            ),
+                            onOpenLink: onOpenLink,
                           ),
                           if (i < paragraphs.length - 1)
                             const SizedBox(height: 12),
@@ -629,6 +653,130 @@ class _EmailCard extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _LinkedParagraph extends StatefulWidget {
+  const _LinkedParagraph({
+    required this.text,
+    required this.offset,
+    required this.htmlLinks,
+    required this.style,
+    required this.linkStyle,
+    this.onOpenLink,
+  });
+
+  final String text;
+  final int offset;
+  final List<EmailBodyLink> htmlLinks;
+  final TextStyle style;
+  final TextStyle linkStyle;
+  final Future<void> Function(Uri uri)? onOpenLink;
+
+  @override
+  State<_LinkedParagraph> createState() => _LinkedParagraphState();
+}
+
+class _LinkedParagraphState extends State<_LinkedParagraph> {
+  late List<BodyTextSegment> _segments;
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildSegments();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LinkedParagraph oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text ||
+        oldWidget.offset != widget.offset ||
+        oldWidget.htmlLinks != widget.htmlLinks ||
+        oldWidget.onOpenLink != widget.onOpenLink) {
+      _rebuildSegments();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  void _disposeRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  void _rebuildSegments() {
+    _disposeRecognizers();
+    _segments = parseBodySegments(
+      widget.text,
+      htmlLinks: widget.htmlLinks,
+      offset: widget.offset,
+    );
+    for (final seg in _segments) {
+      if (!seg.isLink) continue;
+      final uri = normalizeLaunchableUrl(seg.url!);
+      if (uri == null) continue;
+      final recognizer = TapGestureRecognizer()
+        ..onTap = () {
+          _openUri(uri);
+        };
+      _recognizers.add(recognizer);
+    }
+  }
+
+  Future<void> _openUri(Uri uri) async {
+    final handler = widget.onOpenLink;
+    if (handler != null) {
+      await handler(uri);
+      return;
+    }
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('Could not open link')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('Could not open link')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_recognizers.isEmpty) {
+      return Text(widget.text, style: widget.style);
+    }
+
+    var recIndex = 0;
+    return Text.rich(
+      TextSpan(
+        style: widget.style,
+        children: [
+          for (final seg in _segments)
+            seg.isLink && recIndex < _recognizers.length
+                ? TextSpan(
+                    text: seg.text,
+                    style: widget.linkStyle,
+                    recognizer: _recognizers[recIndex++],
+                  )
+                : TextSpan(text: seg.text),
+        ],
       ),
     );
   }
