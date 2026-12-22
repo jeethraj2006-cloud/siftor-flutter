@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// Exact editorial color tokens ported 1:1 from Siftor web reference:
 /// Warm Paper Light (#F3F0E8) and Espresso Dark (#1C1A17) with #E05A2B accent.
@@ -218,7 +217,12 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
   }
 }
 
+/// The font families are in pubspec.yaml.
 class SiftorTypography {
+  static const String _serifFamily = 'Instrument Serif';
+  static const String _sansFamily = 'Inter';
+  static const String _monoFamily = 'IBM Plex Mono';
+
   static TextStyle serif({
     double size = 25,
     FontWeight weight = FontWeight.w400,
@@ -227,7 +231,8 @@ class SiftorTypography {
     double letterSpacing = -0.25,
     Color? color,
   }) {
-    return GoogleFonts.instrumentSerif(
+    return TextStyle(
+      fontFamily: _serifFamily,
       fontSize: size,
       fontWeight: weight,
       fontStyle: style,
@@ -244,7 +249,8 @@ class SiftorTypography {
     double letterSpacing = 0,
     Color? color,
   }) {
-    return GoogleFonts.inter(
+    return TextStyle(
+      fontFamily: _sansFamily,
       fontSize: size,
       fontWeight: weight,
       height: height,
@@ -261,7 +267,8 @@ class SiftorTypography {
     Color? color,
     bool tabular = false,
   }) {
-    return GoogleFonts.ibmPlexMono(
+    return TextStyle(
+      fontFamily: _monoFamily,
       fontSize: size,
       fontWeight: weight,
       height: height,
@@ -292,12 +299,11 @@ ThemeData buildSiftorTheme(Brightness brightness) {
       onSurface: colors.textPrimary,
       outline: colors.border,
     ),
-    textTheme: GoogleFonts.interTextTheme(
-      isDark ? ThemeData.dark().textTheme : ThemeData.light().textTheme,
-    ).apply(
-      bodyColor: colors.textBody,
-      displayColor: colors.textPrimary,
-    ),
+    textTheme: (isDark ? ThemeData.dark() : ThemeData.light()).textTheme.apply(
+          fontFamily: SiftorTypography._sansFamily,
+          bodyColor: colors.textBody,
+          displayColor: colors.textPrimary,
+        ),
     dividerColor: colors.border,
     extensions: [colors],
   );
