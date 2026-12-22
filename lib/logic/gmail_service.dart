@@ -71,6 +71,7 @@ class GmailService {
   // Strict in-memory session cache (never written to SharedPreferences or disk)
   GoogleSignInAccount? _account;
   Map<String, String>? _authHeaders;
+  final Map<String, bool> _knownContactCache = <String, bool>{};
 
   bool get isConnected => _account != null && _authHeaders != null;
   String? get connectedEmail => _account?.email;
@@ -139,6 +140,7 @@ class GmailService {
   Future<void> disconnect() async {
     _authHeaders = null;
     _account = null;
+    _knownContactCache.clear();
     final signInClient = _googleSignIn;
     if (signInClient == null) return;
     try {
@@ -170,6 +172,7 @@ class GmailService {
       if (err.status == 401) {
         _authHeaders = null;
         _account = null;
+        _knownContactCache.clear();
         throw const GmailAuthException(
           'Your Gmail session expired. Please reconnect.',
           statusCode: 401,
@@ -184,29 +187,52 @@ class GmailService {
     }
   }
 
-  Future<({String email, List<EmailItem> messages})> fetchInbox({
-    int maxResults = 25,
+  Future<({String email, List<EmailItem> messages, String? nextPageToken})>
+      fetchInbox({
+    int maxResults = 100,
+    String? pageToken,
   }) async {
+    if (pageToken == null) {
+      _knownContactCache.clear();
+    }
     return _withApi((api) async {
-      final profile = await api.users.getProfile('me');
-      final profileEmail = profile.emailAddress ?? connectedEmail ?? 'Gmail';
+      String profileEmail;
+      if (pageToken != null && connectedEmail != null) {
+        profileEmail = connectedEmail!;
+      } else {
+        final profile = await api.users.getProfile('me');
+        profileEmail = profile.emailAddress ?? connectedEmail ?? 'Gmail';
+      }
 
       final listResp = await api.users.messages.list(
         'me',
         q: 'in:inbox',
         maxResults: maxResults,
+        pageToken: pageToken,
       );
+      final nextToken =
+          (listResp.nextPageToken != null && listResp.nextPageToken!.isNotEmpty)
+              ? listResp.nextPageToken
+              : null;
       final ids = (listResp.messages ?? const [])
           .map((m) => m.id)
           .whereType<String>()
+          .toSet()
           .toList();
       if (ids.isEmpty) {
-        return (email: profileEmail, messages: <EmailItem>[]);
+        return (
+          email: profileEmail,
+          messages: <EmailItem>[],
+          nextPageToken: nextToken,
+        );
       }
 
       final fetchedMessages = <gmail.Message>[];
       const chunkSize = 6;
       for (var i = 0; i < ids.length; i += chunkSize) {
+        if (i > 0 && ids.length > 20) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
         final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
         final chunk = ids.sublist(i, end);
         final fetched = await Future.wait(
@@ -218,25 +244,28 @@ class GmailService {
       }
 
       final items = fetchedMessages.map(mapMessageToEmailItem).toList();
-      final candidates = items
+      final uncachedCandidates = items
           .where(_canBeKnownContact)
           .map((e) => e.senderEmail.toLowerCase())
           .toSet()
+          .where((addr) => !_knownContactCache.containsKey(addr))
           .toList();
-      final contacts = <String>{};
-      for (var i = 0; i < candidates.length; i += chunkSize) {
-        final chunk = candidates.skip(i).take(chunkSize).toList();
+      for (var i = 0; i < uncachedCandidates.length; i += chunkSize) {
+        if (i > 0 && uncachedCandidates.length > chunkSize) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        final chunk = uncachedCandidates.skip(i).take(chunkSize).toList();
         final known = await Future.wait(
           chunk.map((address) => _hasWrittenTo(api, address)),
         );
         for (var j = 0; j < chunk.length; j++) {
-          if (known[j]) contacts.add(chunk[j]);
+          _knownContactCache[chunk[j]] = known[j];
         }
       }
 
       final results = [
         for (var i = 0; i < items.length; i++)
-          contacts.contains(items[i].senderEmail.toLowerCase()) &&
+          (_knownContactCache[items[i].senderEmail.toLowerCase()] ?? false) &&
                   _canBeKnownContact(items[i])
               ? mapMessageToEmailItem(
                   fetchedMessages[i],
@@ -244,7 +273,11 @@ class GmailService {
                 )
               : items[i],
       ];
-      return (email: profileEmail, messages: results);
+      return (
+        email: profileEmail,
+        messages: results,
+        nextPageToken: nextToken,
+      );
     });
   }
 

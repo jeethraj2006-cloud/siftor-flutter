@@ -64,11 +64,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   Set<String> _selectedIds = <String>{};
   String _listSearchQuery = '';
 
+  static const int _gmailPageSize = 100;
+  static const int _prefetchThreshold = 15;
+
   DataSourceMode _sourceMode = DataSourceMode.demo;
   String? _gmailEmail;
   String? _gmailError;
   bool _isConnectingGmail = false;
   bool _isLoadingGmail = false;
+  bool _isLoadingMore = false;
+  String? _nextPageToken;
   bool _syncGmailActions = true;
   List<String> _mutedSenders = [];
   int _gmailFetchGen = 0;
@@ -282,6 +287,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _gmailEmail = null;
       _gmailError = null;
       _isLoadingGmail = false;
+      _isLoadingMore = false;
+      _nextPageToken = null;
       _activeEmails = List<ScoredEmail>.from(_freshDemo);
       _savedForLater = [];
       _archivedEmails = [];
@@ -310,6 +317,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _gmailEmail = null;
       _gmailError = null;
       _isLoadingGmail = false;
+      _isLoadingMore = false;
+      _nextPageToken = null;
       _pendingExit = null;
       _focusedEmailId = null;
       _selectedIds = <String>{};
@@ -328,15 +337,23 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final gen = ++_gmailFetchGen;
     setState(() {
       _isLoadingGmail = true;
+      _isLoadingMore = false;
+      _nextPageToken = null;
       _gmailError = null;
     });
     try {
-      final resp = await _gmailService.fetchInbox(maxResults: 25);
+      final resp = await _gmailService.fetchInbox(maxResults: _gmailPageSize);
       if (!mounted || gen != _gmailFetchGen) return;
-      final sorted = defaultPriorityScorer.sortInbox(resp.messages);
+      final seen = <String>{};
+      final uniqueMessages = <EmailItem>[];
+      for (final msg in resp.messages) {
+        if (seen.add(msg.id)) uniqueMessages.add(msg);
+      }
+      final sorted = defaultPriorityScorer.sortInbox(uniqueMessages);
       setState(() {
         _sourceMode = DataSourceMode.gmail;
         _gmailEmail = resp.email;
+        _nextPageToken = resp.nextPageToken;
         _activeEmails = sorted;
         _savedForLater = [];
         _archivedEmails = [];
@@ -347,6 +364,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         _selectedIds = <String>{};
         _listSearchQuery = '';
         _viewMode = ViewMode.stack;
+        _isLoadingGmail = false;
       });
       _markPrivacySeen();
       onSuccessClose();
@@ -356,6 +374,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             : 'Loaded ${sorted.length} Gmail ${sorted.length == 1 ? 'message' : 'messages'}',
         ToastTone.done,
       );
+      _maybeLoadMoreGmail();
     } on GmailAuthException catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
       setState(() => _gmailError = err.message);
@@ -369,6 +388,79 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       if (mounted && gen == _gmailFetchGen) {
         setState(() => _isLoadingGmail = false);
       }
+    }
+  }
+
+  void _maybeLoadMoreGmail({bool force = false}) {
+    if (_sourceMode != DataSourceMode.gmail ||
+        _isLoadingGmail ||
+        _isLoadingMore ||
+        _nextPageToken == null) {
+      return;
+    }
+    if (!force && _activeEmails.length > _prefetchThreshold) return;
+    unawaited(_loadMoreGmailInbox());
+  }
+
+  Future<void> _loadMoreGmailInbox() async {
+    final token = _nextPageToken;
+    if (token == null || _isLoadingMore || _isLoadingGmail) return;
+    final gen = _gmailFetchGen;
+    setState(() => _isLoadingMore = true);
+
+    var shouldChainNext = false;
+    try {
+      final resp = await _gmailService.fetchInbox(
+        maxResults: _gmailPageSize,
+        pageToken: token,
+      );
+      if (!mounted || gen != _gmailFetchGen) return;
+
+      final existingIds = <String>{
+        ..._activeEmails.map((e) => e.id),
+        ..._savedForLater.map((e) => e.id),
+        ..._archivedEmails.map((e) => e.id),
+        ..._unsubEmails.map((e) => e.id),
+      };
+      final fresh = <EmailItem>[];
+      for (final msg in resp.messages) {
+        if (existingIds.add(msg.id)) {
+          fresh.add(msg);
+        }
+      }
+      final sortedNew = defaultPriorityScorer.sortInbox(fresh);
+      // Guard against repeating the exact same token forever.
+      final nextToken =
+          resp.nextPageToken == token ? null : resp.nextPageToken;
+
+      setState(() {
+        _nextPageToken = nextToken;
+        if (sortedNew.isNotEmpty) {
+          // Append sorted batch behind existing cards so the current card,
+          // peek order, scroll position, and swipe state never reset.
+          _activeEmails = [..._activeEmails, ...sortedNew];
+        }
+      });
+
+      if (sortedNew.isEmpty && _activeEmails.isEmpty && nextToken != null) {
+        shouldChainNext = true;
+      }
+    } on GmailAuthException catch (err) {
+      if (!mounted || gen != _gmailFetchGen) return;
+      if (err.statusCode == 401) {
+        setState(() => _nextPageToken = null);
+        _showToast(err.message, ToastTone.unsub);
+      }
+    } catch (_) {
+      // Leave _nextPageToken intact so a subsequent swipe or scroll retries cleanly.
+    } finally {
+      if (mounted && gen == _gmailFetchGen) {
+        setState(() => _isLoadingMore = false);
+      }
+    }
+
+    if (shouldChainNext && mounted && gen == _gmailFetchGen) {
+      _maybeLoadMoreGmail(force: true);
     }
   }
 
@@ -554,6 +646,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
     _prefs?.setStringList(_keyMuted, _mutedSenders);
     _persistDemoStateIfNeeded();
+    _maybeLoadMoreGmail();
 
     if (action == TriageAction.done) {
       _showToast(
@@ -777,6 +870,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       }
     });
     _persistDemoStateIfNeeded();
+    _maybeLoadMoreGmail();
 
     _showToast(
       !isLive
@@ -1082,7 +1176,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                 onArchive: _handleArchiveSaved,
                                 onBackToStack: () => _switchView(ViewMode.stack),
                               )
-                            : _activeEmails.isEmpty
+                            : _activeEmails.isEmpty &&
+                                    (_sourceMode == DataSourceMode.demo ||
+                                        _nextPageToken == null)
                                 ? InboxZeroView(
                                     sourceMode: _sourceMode,
                                     emailsCleared: cleared,
@@ -1095,7 +1191,73 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                     onOpenSaved: () =>
                                         _switchView(ViewMode.saved),
                                   )
-                                : _viewMode == ViewMode.list
+                                : _activeEmails.isEmpty
+                                    ? Center(
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(24),
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (_isLoadingMore) ...[
+                                                CircularProgressIndicator(
+                                                  color: c.accent,
+                                                  strokeWidth: 2.5,
+                                                ),
+                                                const SizedBox(height: 16),
+                                                Text(
+                                                  'Loading next batch from Gmail...',
+                                                  style: SiftorTypography.sans(
+                                                    size: 14,
+                                                    color: c.textMuted,
+                                                  ),
+                                                ),
+                                              ] else ...[
+                                                Text(
+                                                  'More emails are waiting in Gmail',
+                                                  style: SiftorTypography.serif(
+                                                    size: 24,
+                                                    color: c.textPrimary,
+                                                  ),
+                                                  textAlign: TextAlign.center,
+                                                ),
+                                                const SizedBox(height: 14),
+                                                Material(
+                                                  color: c.accent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(8),
+                                                    onTap: () =>
+                                                        _maybeLoadMoreGmail(
+                                                      force: true,
+                                                    ),
+                                                    child: Padding(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 20,
+                                                        vertical: 11,
+                                                      ),
+                                                      child: Text(
+                                                        'LOAD NEXT 100',
+                                                        style: SiftorTypography
+                                                            .mono(
+                                                          size: 11,
+                                                          weight:
+                                                              FontWeight.w600,
+                                                          color: SiftorColors
+                                                              .paperOffWhite,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : _viewMode == ViewMode.list
                                     ? ListViewPanel(
                                         emails: _activeEmails,
                                         searchQuery: _listSearchQuery,
@@ -1122,6 +1284,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                           });
                                         },
                                         onBulkAction: _handleBulkAction,
+                                        isLoadingMore: _isLoadingMore,
+                                        onNearBottom: () =>
+                                            _maybeLoadMoreGmail(force: true),
                                       )
                                     : Padding(
                                         padding: const EdgeInsets.fromLTRB(

@@ -17,6 +17,8 @@ class ListViewPanel extends StatefulWidget {
     required this.onClearSelection,
     required this.onOpenInStack,
     required this.onBulkAction,
+    this.onNearBottom,
+    this.isLoadingMore = false,
   });
 
   final List<ScoredEmail> emails;
@@ -28,6 +30,8 @@ class ListViewPanel extends StatefulWidget {
   final VoidCallback onClearSelection;
   final ValueChanged<ScoredEmail> onOpenInStack;
   final void Function(TriageAction action, List<String> targetIds) onBulkAction;
+  final VoidCallback? onNearBottom;
+  final bool isLoadingMore;
 
   @override
   State<ListViewPanel> createState() => _ListViewPanelState();
@@ -103,14 +107,23 @@ class _ListViewPanelState extends State<ListViewPanel> {
 
     return Stack(
       children: [
-        ListView(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            16,
-            16,
-            visibleSelected.isNotEmpty ? 136 : 32,
-          ),
-          children: [
+        NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            if (widget.onNearBottom != null &&
+                notification.metrics.pixels >=
+                    notification.metrics.maxScrollExtent - 400) {
+              widget.onNearBottom!();
+            }
+            return false;
+          },
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              visibleSelected.isNotEmpty ? 136 : 32,
+            ),
+            children: [
             Container(
               height: 44,
               decoration: BoxDecoration(
@@ -350,7 +363,35 @@ class _ListViewPanelState extends State<ListViewPanel> {
                 ),
                 const SizedBox(height: 22),
               ],
+            if (widget.isLoadingMore)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'LOADING MORE FROM GMAIL...',
+                      style: SiftorTypography.mono(
+                        size: 10,
+                        weight: FontWeight.w500,
+                        letterSpacing: 0.8,
+                        color: c.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
           ],
+          ),
         ),
 
         if (visibleSelected.isNotEmpty)

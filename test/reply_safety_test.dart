@@ -47,12 +47,15 @@ class FakeGmail extends GmailService {
   Future<String> signIn() async => 'me@example.com';
 
   @override
-  Future<({String email, List<EmailItem> messages})> fetchInbox({
-    int maxResults = 25,
+  Future<({String email, List<EmailItem> messages, String? nextPageToken})>
+      fetchInbox({
+    int maxResults = 100,
+    String? pageToken,
   }) async =>
       (
         email: 'me@example.com',
         messages: [GmailService.mapMessageToEmailItem(message())],
+        nextPageToken: null,
       );
 
   @override
@@ -119,11 +122,14 @@ Future<void> sendReply(WidgetTester tester) async {
 
 class _TwoMessageFakeGmail extends FakeGmail {
   @override
-  Future<({String email, List<EmailItem> messages})> fetchInbox({
-    int maxResults = 25,
+  Future<({String email, List<EmailItem> messages, String? nextPageToken})>
+      fetchInbox({
+    int maxResults = 100,
+    String? pageToken,
   }) async =>
       (
         email: 'me@example.com',
+        nextPageToken: null,
         messages: [
           GmailService.mapMessageToEmailItem(
             message(subject: 'First message')..internalDate = '2000',
