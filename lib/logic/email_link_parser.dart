@@ -317,3 +317,129 @@ List<BodyTextSegment> parseBodySegments(
 
   return segments;
 }
+
+const Set<String> _unsafeHtmlTags = {
+  'script',
+  'style',
+  'head',
+  'noscript',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'meta',
+  'link',
+  'base',
+  'title',
+};
+
+/// Validates an `<img src>` URL. Allows only `http`, `https`, and `data:image/`.
+/// Rejects `cid:` inline attachments, empty values, and all other schemes.
+bool isSafeEmailImageSrc(String? rawSrc) {
+  if (rawSrc == null) return false;
+  final trimmed = rawSrc.trim();
+  if (trimmed.isEmpty) return false;
+  final lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:image/')) return true;
+  if (lower.startsWith('cid:')) return false;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  final scheme = uri.scheme.toLowerCase();
+  return (scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty;
+}
+
+/// Sanitizes an email HTML body for safe rendering inside `HtmlWidget`:
+/// - Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<style>`, etc.
+/// - Strips inline `on*` event handler attributes.
+/// - Validates `<a href>` schemes (removes unsafe `href`s like `javascript:`).
+/// - Removes `<img src>` elements with `cid:` or unsafe/empty sources.
+/// - Converts raw URLs (`https://`, `http://`, `www.`, `mailto:`) outside `<a>`
+///   tags into clickable `<a href>` links.
+String sanitizeEmailHtml(String rawHtml, {int maxLength = 250000}) {
+  if (rawHtml.trim().isEmpty || rawHtml.length > maxLength) return '';
+
+  final doc = html_parser.parse(rawHtml);
+
+  void sanitizeNode(dom.Node node, {required bool insideAnchor}) {
+    if (node is dom.Text && !insideAnchor) {
+      final segments = parseBodySegments(node.text);
+      if (segments.any((s) => s.isLink)) {
+        final parent = node.parent;
+        if (parent != null) {
+          final index = parent.nodes.indexOf(node);
+          if (index >= 0) {
+            final replacements = <dom.Node>[];
+            for (final seg in segments) {
+              if (seg.isLink) {
+                final a = dom.Element.tag('a')
+                  ..attributes['href'] = seg.url!
+                  ..append(dom.Text(seg.text));
+                replacements.add(a);
+              } else {
+                replacements.add(dom.Text(seg.text));
+              }
+            }
+            parent.nodes.removeAt(index);
+            parent.nodes.insertAll(index, replacements);
+          }
+        }
+      }
+      return;
+    }
+
+    if (node is! dom.Element) return;
+
+    final tag = node.localName?.toLowerCase() ?? '';
+    if (_unsafeHtmlTags.contains(tag)) {
+      node.remove();
+      return;
+    }
+
+    // Strip all inline event handlers (onclick, onerror, onload, ...).
+    final badAttrs = node.attributes.keys
+        .where((k) => k is String && k.toLowerCase().startsWith('on'))
+        .toList();
+    for (final key in badAttrs) {
+      node.attributes.remove(key);
+    }
+
+    if (tag == 'img') {
+      final src = node.attributes['src'];
+      final w = node.attributes['width']?.trim();
+      final h = node.attributes['height']?.trim();
+      if (!isSafeEmailImageSrc(src) || w == '1' || h == '1') {
+        node.remove();
+        return;
+      }
+    }
+
+    var nowInAnchor = insideAnchor;
+    if (tag == 'a') {
+      nowInAnchor = true;
+      final href = node.attributes['href'];
+      final normalized = href == null ? null : normalizeLaunchableUrl(href);
+      if (normalized == null) {
+        node.attributes.remove('href');
+      } else {
+        node.attributes['href'] = normalized.toString();
+      }
+    }
+
+    // Iterate over a snapshot because child nodes may be removed or replaced.
+    final children = List<dom.Node>.from(node.nodes);
+    for (final child in children) {
+      sanitizeNode(child, insideAnchor: nowInAnchor);
+    }
+  }
+
+  final root = doc.body ?? doc.documentElement;
+  if (root == null) return '';
+
+  final rootChildren = List<dom.Node>.from(root.nodes);
+  for (final child in rootChildren) {
+    sanitizeNode(child, insideAnchor: false);
+  }
+
+  return root.innerHtml.trim();
+}

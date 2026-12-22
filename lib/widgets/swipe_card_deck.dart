@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -532,34 +533,42 @@ class _EmailCard extends StatelessWidget {
                       parent: AlwaysScrollableScrollPhysics(),
                     ),
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (var i = 0; i < paragraphs.length; i++) ...[
-                          _LinkedParagraph(
-                            text: paragraphs[i].text,
-                            offset: paragraphs[i].offset,
-                            htmlLinks: email.bodyLinks,
-                            style: SiftorTypography.sans(
-                              size: 14.5,
-                              height: 1.66,
-                              color: c.textBody,
-                            ),
-                            linkStyle: SiftorTypography.sans(
-                              size: 14.5,
-                              height: 1.66,
-                              color: c.accentText,
-                            ).copyWith(
-                              decoration: TextDecoration.underline,
-                              decorationColor: c.accentText.withValues(alpha: 0.7),
-                            ),
+                    child: email.bodyHtml != null && email.bodyHtml!.isNotEmpty
+                        ? _RichHtmlBody(
+                            html: email.bodyHtml!,
+                            isDarkMode: c.isDark,
+                            borderColor: c.border,
                             onOpenLink: onOpenLink,
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (var i = 0; i < paragraphs.length; i++) ...[
+                                _LinkedParagraph(
+                                  text: paragraphs[i].text,
+                                  offset: paragraphs[i].offset,
+                                  htmlLinks: email.bodyLinks,
+                                  style: SiftorTypography.sans(
+                                    size: 14.5,
+                                    height: 1.66,
+                                    color: c.textBody,
+                                  ),
+                                  linkStyle: SiftorTypography.sans(
+                                    size: 14.5,
+                                    height: 1.66,
+                                    color: c.accentText,
+                                  ).copyWith(
+                                    decoration: TextDecoration.underline,
+                                    decorationColor:
+                                        c.accentText.withValues(alpha: 0.7),
+                                  ),
+                                  onOpenLink: onOpenLink,
+                                ),
+                                if (i < paragraphs.length - 1)
+                                  const SizedBox(height: 12),
+                              ],
+                            ],
                           ),
-                          if (i < paragraphs.length - 1)
-                            const SizedBox(height: 12),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
 
@@ -658,6 +667,114 @@ class _EmailCard extends StatelessWidget {
   }
 }
 
+Future<bool> _launchEmailUri(
+  BuildContext context,
+  Uri uri, {
+  Future<void> Function(Uri uri)? onOpenLink,
+}) async {
+  if (onOpenLink != null) {
+    await onOpenLink(uri);
+    return true;
+  }
+  try {
+    final launched = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!launched && context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not open link')),
+      );
+    }
+    return launched;
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not open link')),
+      );
+    }
+    return false;
+  }
+}
+
+class _RichHtmlBody extends StatelessWidget {
+  const _RichHtmlBody({
+    required this.html,
+    required this.isDarkMode,
+    required this.borderColor,
+    this.onOpenLink,
+  });
+
+  final String html;
+  final bool isDarkMode;
+  final Color borderColor;
+  final Future<void> Function(Uri uri)? onOpenLink;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = HtmlWidget(
+      html,
+      textStyle: SiftorTypography.sans(
+        size: 14,
+        height: 1.55,
+        color: SiftorColors.light.textBody,
+      ),
+      customStylesBuilder: (element) {
+        switch (element.localName?.toLowerCase()) {
+          case 'a':
+            return const {
+              'color': '#C84C21',
+              'text-decoration': 'underline',
+            };
+          case 'img':
+            return const {
+              'max-width': '100%',
+              'height': 'auto',
+            };
+          case 'table':
+            return const {
+              'max-width': '100%',
+            };
+          default:
+            return null;
+        }
+      },
+      customWidgetBuilder: (element) {
+        if (element.localName?.toLowerCase() == 'img') {
+          final src = element.attributes['src'];
+          final w = element.attributes['width']?.trim();
+          final h = element.attributes['height']?.trim();
+          if (!isSafeEmailImageSrc(src) || w == '1' || h == '1') {
+            return const SizedBox.shrink();
+          }
+        }
+        return null;
+      },
+      onErrorBuilder: (context, element, error) => const SizedBox.shrink(),
+      onTapUrl: (rawUrl) async {
+        final uri = normalizeLaunchableUrl(rawUrl);
+        if (uri == null) return false;
+        return _launchEmailUri(context, uri, onOpenLink: onOpenLink);
+      },
+    );
+
+    if (!isDarkMode) return content;
+
+    // Many HTML newsletters hardcode dark text or dark transparent-background
+    // logos assuming a light sheet. Wrap them in Warm Paper inside Espresso Dark.
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: SiftorColors.paperOffWhite,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: content,
+    );
+  }
+}
+
 class _LinkedParagraph extends StatefulWidget {
   const _LinkedParagraph({
     required this.text,
@@ -733,28 +850,7 @@ class _LinkedParagraphState extends State<_LinkedParagraph> {
   }
 
   Future<void> _openUri(Uri uri) async {
-    final handler = widget.onOpenLink;
-    if (handler != null) {
-      await handler(uri);
-      return;
-    }
-    try {
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched && mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('Could not open link')),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('Could not open link')),
-        );
-      }
-    }
+    await _launchEmailUri(context, uri, onOpenLink: widget.onOpenLink);
   }
 
   @override

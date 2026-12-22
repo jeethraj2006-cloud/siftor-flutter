@@ -550,7 +550,16 @@ class GmailService {
     final plain = _findPartBody(msg.payload, 'text/plain');
     final rawHtml = _findPartBody(msg.payload, 'text/html');
     String body;
+    String? bodyHtml;
     List<EmailBodyLink> bodyLinks = const [];
+
+    if (rawHtml != null && rawHtml.trim().isNotEmpty) {
+      final sanitized = sanitizeEmailHtml(rawHtml);
+      if (sanitized.isNotEmpty) {
+        bodyHtml = sanitized;
+      }
+    }
+
     if (plain != null && plain.trim().isNotEmpty) {
       body = plain
           .replaceAll('\r\n', '\n')
@@ -588,6 +597,7 @@ class GmailService {
       receivedAt: receivedAt,
       subject: subject,
       body: body,
+      bodyHtml: bodyHtml,
       bodyLinks: bodyLinks,
       isKnownContact: false,
       hasRepliedBefore: hasRepliedBefore,

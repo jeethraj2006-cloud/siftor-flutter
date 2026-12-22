@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
 import 'package:material_ui/material_ui.dart';
 import 'package:siftor_flutter/logic/email_link_parser.dart';
@@ -12,6 +13,7 @@ import 'package:siftor_flutter/widgets/swipe_card_deck.dart';
 
 ScoredEmail _makeScoredEmail({
   required String body,
+  String? bodyHtml,
   List<EmailBodyLink> bodyLinks = const [],
 }) {
   final item = EmailItem(
@@ -24,6 +26,7 @@ ScoredEmail _makeScoredEmail({
     receivedAt: 1000,
     subject: 'Link test message',
     body: body,
+    bodyHtml: bodyHtml,
     bodyLinks: bodyLinks,
     isKnownContact: true,
     hasRepliedBefore: true,
@@ -267,6 +270,171 @@ void main() {
           reason: 'drag from linkCenter=$linkCenter did not commit swipe',
         );
       }
+    });
+
+    testWidgets(
+        'renders rich HTML body with images, paper surface in dark mode, clickable links, and working swipes',
+        (tester) async {
+      final opened = <Uri>[];
+      final swiped = <TriageAction>[];
+
+      // Valid 1x1 transparent PNG encoded as base64 data URI (width/height > 1 so sanitizer keeps it).
+      const tinyPng =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      final html = sanitizeEmailHtml(
+        '<p><img src="$tinyPng" alt="Logo" width="80" height="24"></p>'
+        '<p>Read <a href="https://starterstory.example/issue">the full issue</a> or www.siftor.app.</p>',
+      );
+      final card = _makeScoredEmail(
+        body: 'Fallback plain text for scoring',
+        bodyHtml: html,
+      );
+
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        opened.clear();
+        swiped.clear();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildSiftorTheme(brightness),
+            home: Scaffold(
+              body: SizedBox(
+                width: 390,
+                height: 700,
+                child: SwipeCardDeck(
+                  cards: [card],
+                  pendingExit: null,
+                  onSwipeCommit: (_, action) => swiped.add(action),
+                  onClearPendingExit: () {},
+                  onOpenLink: (uri) async => opened.add(uri),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HtmlWidget), findsOneWidget);
+        expect(find.byType(Image), findsOneWidget);
+
+        // In Dark mode, rich HTML sits on a Warm Paper surface so dark text/logos stay readable.
+        if (brightness == Brightness.dark) {
+          final paperBox = find.byWidgetPredicate((w) {
+            if (w is! Container) return false;
+            final dec = w.decoration;
+            return dec is BoxDecoration &&
+                dec.color == SiftorColors.paperOffWhite &&
+                dec.borderRadius == BorderRadius.circular(8);
+          });
+          expect(paperBox, findsOneWidget);
+        }
+
+        // Tap HTML <a> link -> opens URL, does NOT swipe.
+        await tester.tapOnText(find.textRange.ofSubstring('the full issue'));
+        await tester.pump();
+        expect(
+          opened.map((u) => u.toString()).toList(),
+          ['https://starterstory.example/issue'],
+        );
+        expect(swiped, isEmpty);
+
+        // Tap auto-linkified raw URL inside HTML -> opens URL, does NOT swipe.
+        await tester.tapOnText(find.textRange.ofSubstring('www.siftor.app'));
+        await tester.pump();
+        expect(opened.map((u) => u.toString()).toList(), [
+          'https://starterstory.example/issue',
+          'https://www.siftor.app',
+        ]);
+        expect(swiped, isEmpty);
+
+        // Horizontal swipe starting on an HTML link still commits DONE without opening link.
+        final linkCenter = tester.getCenter(
+          find.textContaining('the full issue', findRichText: true),
+        );
+        await tester.dragFrom(linkCenter, const Offset(220, 0));
+        await tester.pumpAndSettle();
+        expect(swiped, [TriageAction.done]);
+        expect(opened.length, 2);
+      }
+    });
+  });
+
+  group('sanitizeEmailHtml and HTML MIME preference', () {
+    test('strips scripts, event handlers, cid images, tracking pixels, and unsafe hrefs',
+        () {
+      const dirty = '''
+<div>
+  <script>alert("xss")</script>
+  <iframe src="https://evil.example"></iframe>
+  <img src="cid:inline-123" alt="inline">
+  <img src="https://track.example/pixel.gif" width="1" height="1">
+  <img src="https://cdn.example/logo.png" width="120" height="40" onerror="alert(1)">
+  <p onclick="bad()">
+    <a href="javascript:alert(1)">Bad link</a>
+    <a href="https://good.example/news">Good link</a>
+    Visit www.example.com now.
+  </p>
+</div>
+''';
+      final clean = sanitizeEmailHtml(dirty);
+      expect(clean, isNot(contains('<script')));
+      expect(clean, isNot(contains('<iframe')));
+      expect(clean, isNot(contains('cid:inline-123')));
+      expect(clean, isNot(contains('pixel.gif')));
+      expect(clean, isNot(contains('onerror')));
+      expect(clean, isNot(contains('onclick')));
+      expect(clean, isNot(contains('javascript:')));
+      expect(clean, contains('https://cdn.example/logo.png'));
+      expect(clean, contains('href="https://good.example/news"'));
+      expect(clean, contains('href="https://www.example.com"'));
+    });
+
+    test('mapMessageToEmailItem prefers text/html for bodyHtml while preserving text/plain body',
+        () {
+      const plainText = 'StarterStoryLogo (https://starterstory.example)\nHello founder!';
+      const htmlText =
+          '<p><img src="https://cdn.example/logo.png" alt="StarterStoryLogo"></p>'
+          '<p>Hello <b>founder</b>! Read <a href="https://starterstory.example/post">more</a>.</p>';
+
+      final msg = gmail.Message(
+        id: 'alt-1',
+        threadId: 'th-alt',
+        internalDate: '1700000000000',
+        labelIds: ['INBOX'],
+        payload: gmail.MessagePart(
+          mimeType: 'multipart/alternative',
+          headers: [
+            gmail.MessagePartHeader(
+              name: 'From',
+              value: 'Starter Story <news@starterstory.example>',
+            ),
+            gmail.MessagePartHeader(
+              name: 'Subject',
+              value: 'Founder case study',
+            ),
+          ],
+          parts: [
+            gmail.MessagePart(
+              mimeType: 'text/plain',
+              body: gmail.MessagePartBody(
+                data: base64Url.encode(utf8.encode(plainText)),
+              ),
+            ),
+            gmail.MessagePart(
+              mimeType: 'text/html',
+              body: gmail.MessagePartBody(
+                data: base64Url.encode(utf8.encode(htmlText)),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      final email = GmailService.mapMessageToEmailItem(msg);
+      expect(email.body, plainText);
+      expect(email.bodyHtml, isNotNull);
+      expect(email.bodyHtml, contains('https://cdn.example/logo.png'));
+      expect(email.bodyHtml, contains('href="https://starterstory.example/post"'));
     });
   });
 }

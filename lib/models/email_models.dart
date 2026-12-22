@@ -58,6 +58,7 @@ class EmailItem {
     required this.receivedAt,
     required this.subject,
     required this.body,
+    this.bodyHtml,
     this.bodyLinks = const [],
     required this.isKnownContact,
     required this.hasRepliedBefore,
@@ -81,6 +82,7 @@ class EmailItem {
   final int receivedAt;
   final String subject;
   final String body;
+  final String? bodyHtml;
   final List<EmailBodyLink> bodyLinks;
   final bool isKnownContact;
   final bool hasRepliedBefore;
@@ -134,6 +136,7 @@ class ScoredEmail {
   int get receivedAt => item.receivedAt;
   String get subject => item.subject;
   String get body => item.body;
+  String? get bodyHtml => item.bodyHtml;
   List<EmailBodyLink> get bodyLinks => item.bodyLinks;
   String get suggestedVoiceNote => item.suggestedVoiceNote;
   DataSourceMode get source => item.source;
