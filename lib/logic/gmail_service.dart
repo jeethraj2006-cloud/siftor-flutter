@@ -234,19 +234,30 @@ class GmailService {
     }
     return _withApi((api) async {
       String profileEmail;
+      gmail.ListMessagesResponse listResp;
       if (pageToken != null && connectedEmail != null) {
         profileEmail = connectedEmail!;
+        listResp = await api.users.messages.list(
+          'me',
+          q: kInboxQuery,
+          maxResults: maxResults,
+          pageToken: pageToken,
+        );
       } else {
-        final profile = await api.users.getProfile('me');
+        // Fetch profile and message list concurrently to cut a full round-trip.
+        final results = await Future.wait<Object>([
+          api.users.getProfile('me'),
+          api.users.messages.list(
+            'me',
+            q: kInboxQuery,
+            maxResults: maxResults,
+            pageToken: pageToken,
+          ),
+        ]);
+        final profile = results[0] as gmail.Profile;
         profileEmail = profile.emailAddress ?? connectedEmail ?? 'Gmail';
+        listResp = results[1] as gmail.ListMessagesResponse;
       }
-
-      final listResp = await api.users.messages.list(
-        'me',
-        q: kInboxQuery,
-        maxResults: maxResults,
-        pageToken: pageToken,
-      );
       final nextToken =
           (listResp.nextPageToken != null && listResp.nextPageToken!.isNotEmpty)
               ? listResp.nextPageToken

@@ -18,6 +18,7 @@ import '../widgets/inbox_zero_view.dart';
 import '../widgets/list_view_panel.dart';
 import '../widgets/privacy_trust_card.dart';
 import '../widgets/saved_later_view.dart';
+import '../widgets/siftor_loading_view.dart';
 import '../widgets/swipe_card_deck.dart';
 import '../widgets/toast_banner.dart';
 import '../widgets/voice_reply_sheet.dart';
@@ -69,6 +70,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   Set<String> _selectedIds = <String>{};
   String _listSearchQuery = '';
 
+  static const int _initialPageSize = 18;
   static const int _gmailPageSize = 100;
   static const int _prefetchThreshold = 15;
 
@@ -394,7 +396,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _gmailError = null;
     });
     try {
-      final resp = await _gmailService.fetchInbox(maxResults: _gmailPageSize);
+      // Stage 1: fetch the first small batch so the deck renders quickly,
+      // then silently load the remaining 100-message batches in the background.
+      final resp = await _gmailService.fetchInbox(maxResults: _initialPageSize);
       if (!mounted || gen != _gmailFetchGen) return;
       // A refresh of the same account keeps the work of the user. Emails that
       // the user already handled do not return to the stack.
@@ -441,7 +445,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             : 'Loaded ${sorted.length} Gmail ${sorted.length == 1 ? 'message' : 'messages'}',
         ToastTone.done,
       );
-      _maybeLoadMoreGmail();
+      final shouldFillInBackground =
+          resp.messages.length >= _initialPageSize && resp.nextPageToken != null;
+      _maybeLoadMoreGmail(force: shouldFillInBackground);
     } on GmailAuthException catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
       setState(() => _gmailError = err.message);
@@ -1494,253 +1500,281 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
                   // Main Content Stage
                   Expanded(
-                    child: _isLoadingGmail
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 24,
-                                  vertical: 42,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.surface,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: c.border),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    CircularProgressIndicator(
-                                      color: c.accent,
-                                      strokeWidth: 2.5,
-                                    ),
-                                    const SizedBox(height: 18),
-                                    Text(
-                                      'Loading your Gmail inbox...',
-                                      style: SiftorTypography.serif(
-                                        size: 24,
-                                        color: c.textPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      'Fetching the latest $_gmailPageSize unread messages and sorting locally on your device.',
-                                      textAlign: TextAlign.center,
-                                      style: SiftorTypography.sans(
-                                        size: 12.5,
-                                        color: c.textMuted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 340),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) {
+                        final isLoading =
+                            child.key == const ValueKey('loading');
+                        if (isLoading) {
+                          return FadeTransition(
+                            opacity: animation,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.94, end: 1.0)
+                                  .animate(animation),
+                              child: child,
                             ),
-                          )
-                        : _viewMode == ViewMode.saved
-                            ? SavedLaterView(
-                                items: _savedForLater,
-                                onMoveToStack: _handleMoveSavedToStack,
-                                onArchive: _handleArchiveSaved,
-                                onBackToStack: () => _switchView(ViewMode.stack),
-                              )
-                            : _activeEmails.isEmpty &&
-                                    (_sourceMode == DataSourceMode.demo ||
-                                        !_hasMoreGmail)
-                                ? InboxZeroView(
-                                    sourceMode: _sourceMode,
-                                    emailsCleared: cleared,
-                                    newslettersMuted: muted,
-                                    estimatedMinutesSaved: minutesSaved,
-                                    savedCount: _savedForLater.length,
-                                    onReloadDemo: _reloadDemoInbox,
-                                    onRefreshGmail: _refreshGmail,
-                                    onOpenSaved: () =>
-                                        _switchView(ViewMode.saved),
-                                    onUndo: _history.isEmpty || _isUndoing
-                                        ? null
-                                        : _handleUndo,
-                                  )
-                                : _activeEmails.isEmpty
-                                    ? Center(
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(24),
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (_isLoadingMore) ...[
-                                                CircularProgressIndicator(
-                                                  color: c.accent,
-                                                  strokeWidth: 2.5,
-                                                ),
-                                                const SizedBox(height: 16),
-                                                Text(
-                                                  'Loading next batch from Gmail...',
-                                                  style: SiftorTypography.sans(
-                                                    size: 14,
-                                                    color: c.textMuted,
-                                                  ),
-                                                ),
-                                              ] else ...[
-                                                Text(
-                                                  'More emails are waiting in Gmail',
-                                                  style: SiftorTypography.serif(
-                                                    size: 24,
-                                                    color: c.textPrimary,
-                                                  ),
-                                                  textAlign: TextAlign.center,
-                                                ),
-                                                const SizedBox(height: 14),
-                                                Material(
-                                                  color: c.accent,
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                  child: InkWell(
-                                                    borderRadius:
-                                                        BorderRadius.circular(8),
-                                                    onTap: () =>
-                                                        _maybeLoadMoreGmail(
-                                                      force: true,
-                                                    ),
-                                                    child: Padding(
-                                                      padding: const EdgeInsets
-                                                          .symmetric(
-                                                        horizontal: 20,
-                                                        vertical: 11,
+                          );
+                        }
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.035),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.975, end: 1.0)
+                                  .animate(animation),
+                              child: child,
+                            ),
+                          ),
+                        );
+                      },
+                      child: _isLoadingGmail
+                          ? const SiftorLoadingView(
+                              key: ValueKey('loading'),
+                            )
+                          : _viewMode == ViewMode.saved
+                              ? KeyedSubtree(
+                                  key: const ValueKey('saved'),
+                                  child: SavedLaterView(
+                                    items: _savedForLater,
+                                    onMoveToStack: _handleMoveSavedToStack,
+                                    onArchive: _handleArchiveSaved,
+                                    onBackToStack: () =>
+                                        _switchView(ViewMode.stack),
+                                  ),
+                                )
+                              : _activeEmails.isEmpty &&
+                                      (_sourceMode == DataSourceMode.demo ||
+                                          !_hasMoreGmail)
+                                  ? KeyedSubtree(
+                                      key: const ValueKey('zero'),
+                                      child: InboxZeroView(
+                                        sourceMode: _sourceMode,
+                                        emailsCleared: cleared,
+                                        newslettersMuted: muted,
+                                        estimatedMinutesSaved: minutesSaved,
+                                        savedCount: _savedForLater.length,
+                                        onReloadDemo: _reloadDemoInbox,
+                                        onRefreshGmail: _refreshGmail,
+                                        onOpenSaved: () =>
+                                            _switchView(ViewMode.saved),
+                                        onUndo: _history.isEmpty || _isUndoing
+                                            ? null
+                                            : _handleUndo,
+                                      ),
+                                    )
+                                  : _activeEmails.isEmpty
+                                      ? _isLoadingMore
+                                          ? const SiftorLoadingView(
+                                              key: ValueKey('loading_more'),
+                                              statusLabel:
+                                                  'LOADING NEXT BATCH...',
+                                              subtitle:
+                                                  'Fetching more unread mail from Gmail',
+                                            )
+                                          : Center(
+                                              key: const ValueKey('retry_more'),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.all(24),
+                                                child: Column(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      'More emails are waiting in Gmail',
+                                                      style: SiftorTypography
+                                                          .serif(
+                                                        size: 24,
+                                                        color: c.textPrimary,
                                                       ),
-                                                      child: Text(
-                                                        'LOAD NEXT 100',
-                                                        style: SiftorTypography
-                                                            .mono(
-                                                          size: 11,
-                                                          weight:
-                                                              FontWeight.w600,
-                                                          color: SiftorColors
-                                                              .paperOffWhite,
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                    ),
+                                                    const SizedBox(height: 14),
+                                                    Material(
+                                                      color: c.accent,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                      child: InkWell(
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(8),
+                                                        onTap: () =>
+                                                            _maybeLoadMoreGmail(
+                                                          force: true,
+                                                        ),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 20,
+                                                            vertical: 11,
+                                                          ),
+                                                          child: Text(
+                                                            'LOAD NEXT 100',
+                                                            style:
+                                                                SiftorTypography
+                                                                    .mono(
+                                                              size: 11,
+                                                              weight: FontWeight
+                                                                  .w600,
+                                                              color: SiftorColors
+                                                                  .paperOffWhite,
+                                                            ),
+                                                          ),
                                                         ),
                                                       ),
                                                     ),
-                                                  ),
+                                                  ],
                                                 ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                      )
-                                    : _viewMode == ViewMode.list
-                                    ? ListViewPanel(
-                                        emails: _activeEmails,
-                                        searchQuery: _listSearchQuery,
-                                        onSearchQueryChange: (q) =>
-                                            setState(() => _listSearchQuery = q),
-                                        selectedIds: _selectedIds,
-                                        onToggleSelect: (id) {
-                                          setState(() {
-                                            final next =
-                                                Set<String>.from(_selectedIds);
-                                            if (!next.remove(id)) next.add(id);
-                                            _selectedIds = next;
-                                          });
-                                        },
-                                        onSetSelectedIds: (ids) =>
-                                            setState(() => _selectedIds = ids),
-                                        onClearSelection: () => setState(
-                                            () => _selectedIds = <String>{}),
-                                        onOpenInStack: (email) {
-                                          setState(() {
-                                            _selectedIds = <String>{};
-                                            _focusedEmailId = email.id;
-                                            _viewMode = ViewMode.stack;
-                                          });
-                                        },
-                                        onBulkAction: _handleBulkAction,
-                                        onToggleStar: _handleToggleStar,
-                                        onTrash: (email) => _executeBatchAction(
-                                          [email],
-                                          TriageAction.trash,
-                                          isBulk: false,
-                                        ),
-                                        isLoadingMore: _isLoadingMore,
-                                        onNearBottom: () =>
-                                            _maybeLoadMoreGmail(force: true),
-                                      )
-                                    : Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                          14,
-                                          14,
-                                          14,
-                                          16,
-                                        ),
-                                        child: Column(
-                                          children: [
-                                            Expanded(
-                                              child: Center(
-                                                child: ConstrainedBox(
-                                                  constraints:
-                                                      const BoxConstraints(
-                                                    maxWidth: 440,
-                                                  ),
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                      bottom: 18,
-                                                    ),
-                                                    child: SwipeCardDeck(
-                                                      cards: stackCards,
-                                                      pendingExit: _pendingExit,
-                                                      onToggleStar:
-                                                          _handleToggleStar,
-                                                      onTrash: (_) =>
-                                                          _triggerButtonSwipe(
-                                                        TriageAction.trash,
+                                              ),
+                                            )
+                                      : _viewMode == ViewMode.list
+                                          ? KeyedSubtree(
+                                              key: const ValueKey('list'),
+                                              child: ListViewPanel(
+                                                emails: _activeEmails,
+                                                searchQuery: _listSearchQuery,
+                                                onSearchQueryChange: (q) =>
+                                                    setState(() =>
+                                                        _listSearchQuery = q),
+                                                selectedIds: _selectedIds,
+                                                onToggleSelect: (id) {
+                                                  setState(() {
+                                                    final next = Set<String>.from(
+                                                        _selectedIds);
+                                                    if (!next.remove(id)) {
+                                                      next.add(id);
+                                                    }
+                                                    _selectedIds = next;
+                                                  });
+                                                },
+                                                onSetSelectedIds: (ids) =>
+                                                    setState(() =>
+                                                        _selectedIds = ids),
+                                                onClearSelection: () =>
+                                                    setState(() =>
+                                                        _selectedIds =
+                                                            <String>{}),
+                                                onOpenInStack: (email) {
+                                                  setState(() {
+                                                    _selectedIds = <String>{};
+                                                    _focusedEmailId = email.id;
+                                                    _viewMode = ViewMode.stack;
+                                                  });
+                                                },
+                                                onBulkAction: _handleBulkAction,
+                                                onToggleStar: _handleToggleStar,
+                                                onTrash: (email) =>
+                                                    _executeBatchAction(
+                                                  [email],
+                                                  TriageAction.trash,
+                                                  isBulk: false,
+                                                ),
+                                                isLoadingMore: _isLoadingMore,
+                                                onNearBottom: () =>
+                                                    _maybeLoadMoreGmail(
+                                                        force: true),
+                                              ),
+                                            )
+                                          : KeyedSubtree(
+                                              key: const ValueKey('deck'),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.fromLTRB(
+                                                  14,
+                                                  14,
+                                                  14,
+                                                  16,
+                                                ),
+                                                child: Column(
+                                                  children: [
+                                                    Expanded(
+                                                      child: Center(
+                                                        child: ConstrainedBox(
+                                                          constraints:
+                                                              const BoxConstraints(
+                                                            maxWidth: 440,
+                                                          ),
+                                                          child: Padding(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .only(
+                                                              bottom: 18,
+                                                            ),
+                                                            child:
+                                                                SwipeCardDeck(
+                                                              cards: stackCards,
+                                                              pendingExit:
+                                                                  _pendingExit,
+                                                              onToggleStar:
+                                                                  _handleToggleStar,
+                                                              onTrash: (_) =>
+                                                                  _triggerButtonSwipe(
+                                                                TriageAction
+                                                                    .trash,
+                                                              ),
+                                                              onOpenAttachment:
+                                                                  _handleOpenAttachment,
+                                                              loadingAttachmentIds:
+                                                                  _loadingAttachmentIds,
+                                                              onSwipeCommit:
+                                                                  (email,
+                                                                      action) {
+                                                                _executeBatchAction(
+                                                                  [email],
+                                                                  action,
+                                                                  isBulk: false,
+                                                                );
+                                                              },
+                                                              onClearPendingExit:
+                                                                  () {
+                                                                if (mounted) {
+                                                                  setState(() =>
+                                                                      _pendingExit =
+                                                                          null);
+                                                                }
+                                                              },
+                                                            ),
+                                                          ),
+                                                        ),
                                                       ),
-                                                      onOpenAttachment:
-                                                          _handleOpenAttachment,
-                                                      loadingAttachmentIds:
-                                                          _loadingAttachmentIds,
-                                                      onSwipeCommit:
-                                                          (email, action) {
-                                                        _executeBatchAction(
-                                                          [email],
-                                                          action,
-                                                          isBulk: false,
-                                                        );
-                                                      },
-                                                      onClearPendingExit: () {
-                                                        if (mounted) {
-                                                          setState(() =>
-                                                              _pendingExit =
-                                                                  null);
-                                                        }
-                                                      },
                                                     ),
-                                                  ),
+                                                    const SizedBox(height: 14),
+                                                    ConstrainedBox(
+                                                      constraints:
+                                                          const BoxConstraints(
+                                                        maxWidth: 440,
+                                                      ),
+                                                      child: BottomActionBar(
+                                                        canUndo: _history
+                                                                .isNotEmpty &&
+                                                            _pendingExit ==
+                                                                null &&
+                                                            !_isUndoing,
+                                                        hasActiveCard:
+                                                            stackCards
+                                                                .isNotEmpty,
+                                                        onUndo: _handleUndo,
+                                                        onAction:
+                                                            _triggerButtonSwipe,
+                                                        onOpenVoiceReply:
+                                                            _openVoiceReply,
+                                                        voiceEnabled: _sourceMode ==
+                                                            DataSourceMode.demo,
+                                                      ),
+                                                    ),
+                                                  ],
                                                 ),
                                               ),
                                             ),
-                                            const SizedBox(height: 14),
-                                            ConstrainedBox(
-                                              constraints:
-                                                  const BoxConstraints(
-                                                maxWidth: 440,
-                                              ),
-                                              child: BottomActionBar(
-                                                canUndo: _history.isNotEmpty &&
-                                                    _pendingExit == null &&
-                                                    !_isUndoing,
-                                                hasActiveCard:
-                                                    stackCards.isNotEmpty,
-                                                onUndo: _handleUndo,
-                                                onAction: _triggerButtonSwipe,
-                                                onOpenVoiceReply:
-                                                    _openVoiceReply,
-                                                voiceEnabled: _sourceMode ==
-                                                    DataSourceMode.demo,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                    ),
                   ),
                 ],
               ),

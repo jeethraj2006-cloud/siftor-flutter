@@ -141,15 +141,15 @@ void main() {
 
     await _openGmail(tester, service);
 
-    // First call requests batch of 100, no premature page-2 fetch while 16 remain.
-    expect(service.calls, [(maxResults: 100, pageToken: null)]);
+    // First call requests fast initial batch of 18, no premature page-2 fetch while 16 remain.
+    expect(service.calls, [(maxResults: 18, pageToken: null)]);
     expect(find.text('Page1 Msg 1'), findsOneWidget);
 
-    // Archive 1 card -> 15 remain -> triggers automatic background prefetch for page-2.
+    // Archive 1 card -> 15 remain -> triggers automatic background prefetch for page-2 (100 batch).
     await tester.tap(find.byIcon(Icons.check_rounded).last);
     await _settle(tester);
     expect(service.calls, [
-      (maxResults: 100, pageToken: null),
+      (maxResults: 18, pageToken: null),
       (maxResults: 100, pageToken: 'page-2'),
     ]);
     expect(find.text('Page1 Msg 2'), findsOneWidget);
@@ -213,7 +213,7 @@ void main() {
     await _settle(tester);
 
     expect(find.byType(InboxZeroView), findsNothing);
-    expect(find.text('Loading next batch from Gmail...'), findsOneWidget);
+    expect(find.text('LOADING NEXT BATCH...'), findsOneWidget);
 
     // Complete page-2 with no more messages and null token -> NOW show Inbox Zero!
     page2Completer.complete((
@@ -269,5 +269,58 @@ void main() {
 
     expect(nearBottomCalls, greaterThan(0));
     expect(find.text('LOADING MORE FROM GMAIL...'), findsOneWidget);
+  });
+
+  testWidgets(
+      'two-stage load renders first 18 immediately and fills remaining 100 in background',
+      (tester) async {
+    final page2Completer = Completer<
+        ({String email, List<EmailItem> messages, String? nextPageToken})>();
+
+    final service = _PaginatedFakeGmail(
+      onFetch: (maxResults, pageToken) async {
+        if (pageToken == null) {
+          return (
+            email: 'me@example.com',
+            nextPageToken: 'page-2',
+            messages: [
+              for (var i = 1; i <= 18; i++)
+                _fakeEmail(
+                  'gmail-s$i',
+                  subject: 'Stage1 Msg $i',
+                  receivedAt: 20000 - i,
+                ),
+            ],
+          );
+        }
+        return page2Completer.future;
+      },
+    );
+
+    await _openGmail(tester, service);
+
+    // Stage 1 returned full 18 -> deck is immediately interactive while Stage 2 runs silently.
+    expect(service.calls, [
+      (maxResults: 18, pageToken: null),
+      (maxResults: 100, pageToken: 'page-2'),
+    ]);
+    expect(find.text('Stage1 Msg 1'), findsOneWidget);
+
+    page2Completer.complete((
+      email: 'me@example.com',
+      nextPageToken: null,
+      messages: [
+        _fakeEmail(
+          'gmail-s19',
+          subject: 'Stage2 Priority Msg',
+          receivedAt: 99999,
+          isKnown: true,
+        ),
+      ],
+    ));
+    await _settle(tester);
+
+    // Active top card stays Stage1 Msg 1 without jumping.
+    expect(find.text('Stage1 Msg 1'), findsOneWidget);
   });
 }
