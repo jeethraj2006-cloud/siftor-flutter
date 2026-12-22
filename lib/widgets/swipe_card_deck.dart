@@ -106,7 +106,14 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       _ignoreDrag = _isDragging;
       _resetDragState();
       if (_bodyScrollController.hasClients) {
-        _bodyScrollController.jumpTo(0);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_bodyScrollController.hasClients) return;
+          for (final pos in _bodyScrollController.positions) {
+            if (pos.hasContentDimensions && pos.pixels != 0) {
+              pos.jumpTo(0);
+            }
+          }
+        });
       }
     }
 
@@ -453,19 +460,16 @@ class _EmailCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(11),
         child: Stack(
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Header zone: dragging down here triggers Swipe Down: UNSUB
-                // without interfering with vertical body scrolling below.
-                GestureDetector(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final header = GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onVerticalDragStart: onHeaderVerticalDragStart,
                   onVerticalDragUpdate: onHeaderVerticalDragUpdate,
                   onVerticalDragEnd: onHeaderVerticalDragEnd,
                   onVerticalDragCancel: onHeaderVerticalDragCancel,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -502,7 +506,8 @@ class _EmailCard extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Row(
-                                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.baseline,
                                     textBaseline: TextBaseline.alphabetic,
                                     children: [
                                       Expanded(
@@ -590,13 +595,13 @@ class _EmailCard extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         Text(
                           email.subject,
                           maxLines: 4,
                           overflow: TextOverflow.ellipsis,
                           style: SiftorTypography.serif(
-                            size: 26,
+                            size: 25,
                             height: 1.15,
                             letterSpacing: -0.25,
                             color: c.textPrimary,
@@ -605,47 +610,39 @@ class _EmailCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                ),
+                );
 
-                // 1px architectural hairline divider
-                Container(
+                final divider = Container(
                   height: 1,
                   margin: const EdgeInsets.symmetric(horizontal: 20),
                   color: c.border,
-                ),
+                );
 
-                // Scrollable email body strictly bounded inside Expanded
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: bodyScrollController,
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
-                    ),
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _EmailBodyContent(
-                          email: email,
-                          paragraphs: paragraphs,
-                          onOpenLink: onOpenLink,
+                final bodyContent = Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _EmailBodyContent(
+                        email: email,
+                        paragraphs: paragraphs,
+                        onOpenLink: onOpenLink,
+                      ),
+                      if (email.attachments.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        _AttachmentSection(
+                          attachments: email.attachments,
+                          loadingIds: loadingAttachmentIds,
+                          onOpen: onOpenAttachment,
                         ),
-                        if (email.attachments.isNotEmpty) ...[
-                          const SizedBox(height: 18),
-                          _AttachmentSection(
-                            attachments: email.attachments,
-                            loadingIds: loadingAttachmentIds,
-                            onOpen: onOpenAttachment,
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
-                ),
+                );
 
-                // Solid swipe hint bar sitting strictly below body
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                final footer = Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: c.surface,
                     border: Border(top: BorderSide(color: c.border, width: 1)),
@@ -653,13 +650,66 @@ class _EmailCard extends StatelessWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      _HintText(text: 'LEFT: LATER', color: c.textMuted),
-                      _HintText(text: 'DOWN: UNSUB', color: c.textMuted),
-                      _HintText(text: 'RIGHT: DONE', color: c.textMuted),
+                      Flexible(
+                        child:
+                            _HintText(text: 'LEFT: LATER', color: c.textMuted),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child:
+                            _HintText(text: 'DOWN: UNSUB', color: c.textMuted),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child:
+                            _HintText(text: 'RIGHT: DONE', color: c.textMuted),
+                      ),
                     ],
                   ),
-                ),
-              ],
+                );
+
+                // On very short viewports, let header + body + footer scroll
+                // together so fractional rounding never triggers a bottom overflow.
+                if (constraints.maxHeight.isFinite &&
+                    constraints.maxHeight < 340) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          controller: bodyScrollController,
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [header, divider, bodyContent],
+                          ),
+                        ),
+                      ),
+                      footer,
+                    ],
+                  );
+                }
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    header,
+                    divider,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        controller: bodyScrollController,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        child: bodyContent,
+                      ),
+                    ),
+                    footer,
+                  ],
+                );
+              },
             ),
 
             // Editorial tilted swipe overlay stamps
@@ -1262,6 +1312,8 @@ class _HintText extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text(
       text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: SiftorTypography.mono(
         size: 9.5,
         weight: FontWeight.w500,

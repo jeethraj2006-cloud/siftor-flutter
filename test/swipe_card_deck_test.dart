@@ -160,4 +160,29 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(email.body.length, 3499);
   });
+
+  testWidgets('short card height does not overflow vertically', (tester) async {
+    await _pumpDeck(
+      tester,
+      _email(
+        subject: 'Very long subject line that wraps several times ' * 3,
+        snippet: 'Body line ' * 40,
+      ),
+      height: 260,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching cards while scrolled does not throw null error',
+      (tester) async {
+    final first = _email(id: 'm1', subject: 'Card One', snippet: 'line\n\n' * 60);
+    final second = _email(id: 'm2', subject: 'Card Two', snippet: 'Short body');
+    await _pumpDeck(tester, first);
+    await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -300));
+    await tester.pump();
+    await _pumpDeck(tester, second);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Card Two'), findsOneWidget);
+  });
 }
