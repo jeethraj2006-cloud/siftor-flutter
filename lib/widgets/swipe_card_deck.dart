@@ -4,11 +4,11 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../logic/email_link_parser.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'link_launcher.dart';
 import 'priority_badge.dart';
 
 class PendingCardExit {
@@ -60,6 +60,10 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
 
   Offset _dragOffset = Offset.zero;
   bool _isDragging = false;
+
+  /// True after the top card changes during a drag. The rest of that drag must
+  /// not swipe the new card.
+  bool _ignoreDrag = false;
   bool _crossedThreshold = false;
   TriageAction? _exitDirection;
   String? _exitingEmailId;
@@ -99,6 +103,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     final newTopId = widget.cards.isNotEmpty ? widget.cards.first.id : null;
     if (oldTopId != newTopId && _exitDirection == null) {
       _animController.stop();
+      _ignoreDrag = _isDragging;
       _resetDragState();
       if (_bodyScrollController.hasClients) {
         _bodyScrollController.jumpTo(0);
@@ -184,7 +189,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   }
 
   void _updateDrag(Offset delta, {required bool downAxis}) {
-    if (_exitDirection != null) return;
+    if (_exitDirection != null || _ignoreDrag) return;
     final nextX = downAxis ? _dragOffset.dx + delta.dx * 0.22 : _dragOffset.dx + delta.dx;
     final nextY = downAxis
         ? math.max(0.0, _dragOffset.dy + delta.dy)
@@ -208,16 +213,22 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   }
 
   void _finishDrag(Velocity velocity, {required bool downAxis}) {
-    if (_exitDirection != null || widget.cards.isEmpty) return;
+    if (_exitDirection != null || _ignoreDrag || widget.cards.isEmpty) return;
     final top = widget.cards.first;
     final vx = velocity.pixelsPerSecond.dx;
     final vy = velocity.pixelsPerSecond.dy;
 
-    if (!downAxis && (_dragOffset.dx >= _horizontalThreshold || vx > 780)) {
+    // A fast flick commits only in the drag direction. A flick back to
+    // the center cancels the swipe.
+    bool commits(double offset, double speed, double threshold, double flick) =>
+        offset > 0 && (speed > flick || (offset >= threshold && speed > -flick));
+
+    if (!downAxis && commits(_dragOffset.dx, vx, _horizontalThreshold, 780)) {
       _commitAnimatedExit(top, TriageAction.done);
-    } else if (!downAxis && (_dragOffset.dx <= -_horizontalThreshold || vx < -780)) {
+    } else if (!downAxis &&
+        commits(-_dragOffset.dx, -vx, _horizontalThreshold, 780)) {
       _commitAnimatedExit(top, TriageAction.later);
-    } else if (downAxis && (_dragOffset.dy >= _downThreshold || vy > 820)) {
+    } else if (downAxis && commits(_dragOffset.dy, vy, _downThreshold, 820)) {
       _commitAnimatedExit(top, TriageAction.unsub);
     } else {
       _springBack();
@@ -290,6 +301,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
           rightProgress: isTop ? rightProgress : 0,
           leftProgress: isTop ? leftProgress : 0,
           downProgress: isTop ? downProgress : 0,
+          isTrashing: isTop && _exitDirection == TriageAction.trash,
           bodyScrollController: isTop ? _bodyScrollController : null,
           onOpenLink: widget.onOpenLink,
           onToggleStar: isTop && widget.onToggleStar != null
@@ -307,6 +319,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
               ? (_) {
                   if (_exitDirection != null) return;
                   _animController.stop();
+                  _ignoreDrag = false;
                   _isAxisDown = true;
                 }
               : null,
@@ -346,6 +359,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
             onHorizontalDragStart: (_) {
               if (_exitDirection != null) return;
               _animController.stop();
+              _ignoreDrag = false;
               _isAxisDown = false;
             },
             onHorizontalDragUpdate: (details) =>
@@ -371,6 +385,7 @@ class _EmailCard extends StatelessWidget {
     required this.rightProgress,
     required this.leftProgress,
     required this.downProgress,
+    this.isTrashing = false,
     this.bodyScrollController,
     this.onOpenLink,
     this.onToggleStar,
@@ -388,6 +403,9 @@ class _EmailCard extends StatelessWidget {
   final double rightProgress;
   final double leftProgress;
   final double downProgress;
+
+  /// Trash and Unsub both move the card down, but they have different stamps.
+  final bool isTrashing;
   final ScrollController? bodyScrollController;
   final Future<void> Function(Uri uri)? onOpenLink;
   final VoidCallback? onToggleStar;
@@ -575,6 +593,8 @@ class _EmailCard extends StatelessWidget {
                         const SizedBox(height: 16),
                         Text(
                           email.subject,
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
                           style: SiftorTypography.serif(
                             size: 26,
                             height: 1.15,
@@ -733,8 +753,10 @@ class _EmailCard extends StatelessWidget {
                       child: Transform.scale(
                         scale: 0.92 + downProgress * 0.08,
                         child: _SwipeStamp(
-                          label: 'UNSUB',
-                          icon: Icons.block_rounded,
+                          label: isTrashing ? 'TRASH' : 'UNSUB',
+                          icon: isTrashing
+                              ? Icons.delete_outline_rounded
+                              : Icons.block_rounded,
                           color: c.unsub,
                           bg: c.surface.withValues(alpha: 0.95),
                         ),
@@ -747,36 +769,6 @@ class _EmailCard extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-Future<bool> _launchEmailUri(
-  BuildContext context,
-  Uri uri, {
-  Future<void> Function(Uri uri)? onOpenLink,
-}) async {
-  if (onOpenLink != null) {
-    await onOpenLink(uri);
-    return true;
-  }
-  try {
-    final launched = await launchUrl(
-      uri,
-      mode: LaunchMode.externalApplication,
-    );
-    if (!launched && context.mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Could not open link')),
-      );
-    }
-    return launched;
-  } catch (_) {
-    if (context.mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Could not open link')),
-      );
-    }
-    return false;
   }
 }
 
@@ -823,21 +815,15 @@ class _RichHtmlBody extends StatelessWidget {
         }
       },
       customWidgetBuilder: (element) {
-        if (element.localName?.toLowerCase() == 'img') {
-          final src = element.attributes['src'];
-          final w = element.attributes['width']?.trim();
-          final h = element.attributes['height']?.trim();
-          if (!isSafeEmailImageSrc(src) || w == '1' || h == '1') {
-            return const SizedBox.shrink();
-          }
-        }
-        return null;
+        final isHiddenImage = element.localName?.toLowerCase() == 'img' &&
+            !isDisplayableEmailImage(element.attributes);
+        return isHiddenImage ? const SizedBox.shrink() : null;
       },
       onErrorBuilder: (context, element, error) => const SizedBox.shrink(),
       onTapUrl: (rawUrl) async {
         final uri = normalizeLaunchableUrl(rawUrl);
         if (uri == null) return false;
-        return _launchEmailUri(context, uri, onOpenLink: onOpenLink);
+        return launchExternalUri(context, uri, onOpenLink: onOpenLink);
       },
     );
 
@@ -933,7 +919,7 @@ class _LinkedParagraphState extends State<_LinkedParagraph> {
   }
 
   Future<void> _openUri(Uri uri) async {
-    await _launchEmailUri(context, uri, onOpenLink: widget.onOpenLink);
+    await launchExternalUri(context, uri, onOpenLink: widget.onOpenLink);
   }
 
   @override

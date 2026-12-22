@@ -54,6 +54,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       widget.gmailService ?? GmailService();
   final Set<String> _sendingReplyIds = <String>{};
   final Set<String> _loadingAttachmentIds = <String>{};
+
+  /// Replies that Siftor did not send. They stay in memory only.
+  final Map<String, String> _replyDrafts = <String, String>{};
   late final List<ScoredEmail> _freshDemo;
   late final Map<String, ScoredEmail> _demoById;
 
@@ -80,6 +83,18 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   List<String> _mutedSenders = [];
   int _gmailFetchGen = 0;
 
+  /// Changes when the inbox belongs to a different account or mode. A Gmail
+  /// request that ends in a later session must not change the lists.
+  int _session = 0;
+  bool _isUndoing = false;
+
+  /// True after Siftor loads a second page. Each finished email leaves the
+  /// unread search, so the next page can start too far down the list. Siftor
+  /// loads the first page again before it shows Inbox Zero.
+  bool _recheckFirstPage = false;
+
+  bool get _hasMoreGmail => _nextPageToken != null || _recheckFirstPage;
+
   late List<ScoredEmail> _activeEmails;
   List<ScoredEmail> _savedForLater = [];
   List<ScoredEmail> _archivedEmails = [];
@@ -97,6 +112,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _freshDemo = defaultPriorityScorer.sortInbox(kDemoMockEmails);
     _demoById = {for (final e in _freshDemo) e.id: e};
     _activeEmails = List<ScoredEmail>.from(_freshDemo);
+    unawaited(clearAttachmentCache());
     _loadPrefs();
   }
 
@@ -140,9 +156,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   }
 
   Future<void> _restoreGmailSession() async {
+    final gen = _gmailFetchGen;
     final restoredEmail = await _gmailService.trySilentSignIn();
+    // The generation changes if the user selects Demo Mode in the meantime.
     if (!mounted ||
         restoredEmail == null ||
+        gen != _gmailFetchGen ||
         _sourceMode == DataSourceMode.gmail ||
         _isConnectingGmail) {
       return;
@@ -167,14 +186,20 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     if (raw != null && raw.isNotEmpty) {
       try {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        final starredIds =
+            (decoded['starredIds'] as List<dynamic>? ?? const []).toSet();
+        ScoredEmail? demoEmail(String id) {
+          final email = _demoById[id];
+          return email?.copyWith(
+            item: email.item.copyWith(isStarred: starredIds.contains(id)),
+          );
+        }
+
         List<ScoredEmail> hydrate(String key) {
           final ids = (decoded[key] as List<dynamic>? ?? const [])
               .whereType<String>()
               .toList();
-          return ids
-              .map((id) => _demoById[id])
-              .whereType<ScoredEmail>()
-              .toList();
+          return ids.map(demoEmail).whereType<ScoredEmail>().toList();
         }
 
         final active = EmailPriorityScorer.sortScoredByTierAndTime(
@@ -189,7 +214,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           if (entry is! Map<String, dynamic>) continue;
           final emails = (entry['emailIds'] as List<dynamic>? ?? const [])
               .whereType<String>()
-              .map((id) => _demoById[id])
+              .map(demoEmail)
               .whereType<ScoredEmail>()
               .toList();
           if (emails.isEmpty) continue;
@@ -243,6 +268,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       'archivedIds': _archivedEmails.map((e) => e.id).toList(),
       'unsubIds': _unsubEmails.map((e) => e.id).toList(),
       'trashedIds': _trashedEmails.map((e) => e.id).toList(),
+      'starredIds': [..._activeEmails, ..._triagedEmails]
+          .where((e) => e.isStarred)
+          .map((e) => e.id)
+          .toList(),
       'history': _history.map((h) => h.toDemoJson()).toList(),
     };
     _prefs!.setString(_keyDemoState, jsonEncode(payload));
@@ -287,8 +316,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _prefs?.setBool(_keyPrivacySeen, true);
   }
 
+  void _startNewSession() {
+    _session += 1;
+    _recheckFirstPage = false;
+    _replyDrafts.clear();
+    unawaited(clearAttachmentCache());
+  }
+
   void _reloadDemoInbox() {
     _gmailFetchGen += 1;
+    _startNewSession();
     final demoSenders =
         _freshDemo.map((e) => e.senderEmail.toLowerCase()).toSet();
     setState(() {
@@ -319,8 +356,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
   Future<void> _handleDisconnectGmail() async {
     _gmailFetchGen += 1;
+    _startNewSession();
     await _gmailService.disconnect();
     if (!mounted) return;
+    // The user can swipe Gmail cards while Google processes the request.
+    _startNewSession();
     final demo = _decodeDemoState(_prefs?.getString(_keyDemoState));
     setState(() {
       _sourceMode = DataSourceMode.demo;
@@ -350,27 +390,40 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _isLoadingGmail = true;
       _isLoadingMore = false;
       _nextPageToken = null;
+      _recheckFirstPage = false;
       _gmailError = null;
     });
     try {
       final resp = await _gmailService.fetchInbox(maxResults: _gmailPageSize);
       if (!mounted || gen != _gmailFetchGen) return;
-      final seen = <String>{};
+      // A refresh of the same account keeps the work of the user. Emails that
+      // the user already handled do not return to the stack.
+      final isRefresh =
+          _sourceMode == DataSourceMode.gmail && _gmailEmail == resp.email;
+      if (!isRefresh) _startNewSession();
+      final seen = <String>{
+        if (isRefresh) ..._triagedEmails.map((e) => e.id),
+      };
       final uniqueMessages = <EmailItem>[];
       for (final msg in resp.messages) {
         if (seen.add(msg.id)) uniqueMessages.add(msg);
       }
-      final sorted = defaultPriorityScorer.sortInbox(uniqueMessages);
+      final sorted = defaultPriorityScorer.sortInbox(
+        uniqueMessages,
+        mutedSenders: _mutedSenders.toSet(),
+      );
       setState(() {
+        if (!isRefresh) {
+          _savedForLater = [];
+          _archivedEmails = [];
+          _unsubEmails = [];
+          _trashedEmails = [];
+          _history = [];
+        }
         _sourceMode = DataSourceMode.gmail;
         _gmailEmail = resp.email;
         _nextPageToken = resp.nextPageToken;
         _activeEmails = sorted;
-        _savedForLater = [];
-        _archivedEmails = [];
-        _unsubEmails = [];
-        _trashedEmails = [];
-        _history = [];
         _pendingExit = null;
         _focusedEmailId = null;
         _selectedIds = <String>{};
@@ -382,7 +435,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       onSuccessClose();
       _showToast(
         sorted.isEmpty
-            ? 'Connected — your Gmail inbox is empty!'
+            ? isRefresh
+                ? 'No new unread messages'
+                : 'Connected — you have no unread Gmail messages'
             : 'Loaded ${sorted.length} Gmail ${sorted.length == 1 ? 'message' : 'messages'}',
         ToastTone.done,
       );
@@ -403,11 +458,34 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
   }
 
+  /// Loads the newest emails. If the session expired, this signs in first.
+  Future<void> _refreshGmail() async {
+    if (_isLoadingGmail || _isConnectingGmail) return;
+    if (!_gmailService.isConnected) {
+      setState(() {
+        _isConnectingGmail = true;
+        _gmailError = null;
+      });
+      try {
+        await _gmailService.signIn();
+      } catch (err) {
+        if (!mounted) return;
+        setState(() => _gmailError = '$err');
+        _showToast('$err', ToastTone.unsub);
+        return;
+      } finally {
+        if (mounted) setState(() => _isConnectingGmail = false);
+      }
+      if (!mounted) return;
+    }
+    await _loadGmailInbox(onSuccessClose: () {});
+  }
+
   void _maybeLoadMoreGmail({bool force = false}) {
     if (_sourceMode != DataSourceMode.gmail ||
         _isLoadingGmail ||
         _isLoadingMore ||
-        _nextPageToken == null) {
+        !_hasMoreGmail) {
       return;
     }
     if (!force && _activeEmails.length > _prefetchThreshold) return;
@@ -416,7 +494,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
   Future<void> _loadMoreGmailInbox() async {
     final token = _nextPageToken;
-    if (token == null || _isLoadingMore || _isLoadingGmail) return;
+    if (!_hasMoreGmail || _isLoadingMore || _isLoadingGmail) return;
+    final isRecheck = token == null;
     final gen = _gmailFetchGen;
     setState(() => _isLoadingMore = true);
 
@@ -430,10 +509,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
       final existingIds = <String>{
         ..._activeEmails.map((e) => e.id),
-        ..._savedForLater.map((e) => e.id),
-        ..._archivedEmails.map((e) => e.id),
-        ..._unsubEmails.map((e) => e.id),
-        ..._trashedEmails.map((e) => e.id),
+        ..._triagedEmails.map((e) => e.id),
       };
       final fresh = <EmailItem>[];
       for (final msg in resp.messages) {
@@ -441,13 +517,18 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           fresh.add(msg);
         }
       }
-      final sortedNew = defaultPriorityScorer.sortInbox(fresh);
+      final sortedNew = defaultPriorityScorer.sortInbox(
+        fresh,
+        mutedSenders: _mutedSenders.toSet(),
+      );
       // Guard against repeating the exact same token forever.
       final nextToken =
           resp.nextPageToken == token ? null : resp.nextPageToken;
 
       setState(() {
-        _nextPageToken = nextToken;
+        // A second look at the first page ends when it finds nothing new.
+        _recheckFirstPage = !isRecheck || sortedNew.isNotEmpty;
+        _nextPageToken = _recheckFirstPage ? nextToken : null;
         if (sortedNew.isNotEmpty) {
           // Append sorted batch behind existing cards so the current card,
           // peek order, scroll position, and swipe state never reset.
@@ -455,13 +536,19 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         }
       });
 
-      if (sortedNew.isEmpty && _activeEmails.isEmpty && nextToken != null) {
+      if (sortedNew.isEmpty && _activeEmails.isEmpty && _hasMoreGmail) {
         shouldChainNext = true;
       }
     } on GmailAuthException catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
       if (err.statusCode == 401) {
-        setState(() => _nextPageToken = null);
+        setState(() {
+          _nextPageToken = null;
+          _recheckFirstPage = false;
+        });
+        _showToast(err.message, ToastTone.unsub);
+      } else if (_activeEmails.isEmpty) {
+        // The user waits for this batch. A background load fails silently.
         _showToast(err.message, ToastTone.unsub);
       }
     } catch (_) {
@@ -494,7 +581,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
               isConnectingGmail: _isConnectingGmail,
               isLoadingGmail: _isLoadingGmail,
               syncGmailActions: _syncGmailActions,
-              mutedCount: _mutedSenders.length,
+              mutedSenders: _mutedSenders,
+              onUnmuteSender: (sender) {
+                _handleUnmute(sender);
+                setModalState(() {});
+              },
               onToggleSyncGmailActions: () {
                 setState(() => _syncGmailActions = !_syncGmailActions);
                 setModalState(() {});
@@ -534,12 +625,13 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                 if (ctx.mounted) setModalState(() {});
               },
               onRefreshGmail: () async {
+                final refresh = _refreshGmail();
                 setModalState(() {});
-                await _loadGmailInbox(onSuccessClose: () {});
+                await refresh;
                 if (ctx.mounted) setModalState(() {});
               },
               onTryDemoMode: () {
-                if (_sourceMode == DataSourceMode.gmail) {
+                if (_gmailService.isConnected) {
                   unawaited(_gmailService.disconnect());
                 }
                 _markPrivacySeen();
@@ -565,6 +657,89 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
   }
 
+  static Set<String> _sendersOf(List<ScoredEmail> emails) =>
+      emails.map((e) => e.senderEmail.toLowerCase()).toSet();
+
+  /// Emails that the user already moved out of the stack.
+  Iterable<ScoredEmail> get _triagedEmails => [
+        ..._savedForLater,
+        ..._archivedEmails,
+        ..._unsubEmails,
+        ..._trashedEmails,
+      ];
+
+  void _removeFromTriaged(Set<String> ids) {
+    List<ScoredEmail> without(List<ScoredEmail> emails) =>
+        emails.where((e) => !ids.contains(e.id)).toList();
+    _savedForLater = without(_savedForLater);
+    _archivedEmails = without(_archivedEmails);
+    _unsubEmails = without(_unsubEmails);
+    _trashedEmails = without(_trashedEmails);
+  }
+
+  /// Updates the scores for the current muted senders, then sorts by tier.
+  List<ScoredEmail> _sortStack(List<ScoredEmail> emails) =>
+      EmailPriorityScorer.sortScoredByTierAndTime(
+        defaultPriorityScorer.applyMutedSenders(emails, _mutedSenders.toSet()),
+      );
+
+  void _handleUnmute(String sender) {
+    setState(() {
+      _mutedSenders = _mutedSenders.where((a) => a != sender).toList();
+      _activeEmails = _sortStack(_activeEmails);
+    });
+    _prefs?.setStringList(_keyMuted, _mutedSenders);
+  }
+
+  /// Puts [emails] back into [stack]. Each email goes in front of the email that
+  /// came after it in [stackBefore]. An email that is not in [stackBefore] goes
+  /// to the end.
+  static List<ScoredEmail> _reinsert(
+    List<ScoredEmail> stack,
+    List<ScoredEmail> emails,
+    List<ScoredEmail> stackBefore,
+  ) {
+    final waiting = {for (final e in emails) e.id: e};
+    final result = stack.where((e) => !waiting.containsKey(e.id)).toList();
+    var position = result.length;
+    for (final before in stackBefore.reversed) {
+      final email = waiting.remove(before.id);
+      if (email != null) {
+        result.insert(position, email);
+      } else {
+        final index = result.indexWhere((e) => e.id == before.id);
+        if (index >= 0) position = index;
+      }
+    }
+    return [...result, ...waiting.values];
+  }
+
+  /// Sends one Gmail change for each email. One failure does not stop the other
+  /// changes.
+  Future<(List<ScoredEmail> completed, List<ScoredEmail> failed, Object? error)>
+      _syncEach(
+    List<ScoredEmail> emails,
+    Future<void> Function(ScoredEmail email, String gmailId) send,
+  ) async {
+    final failedIds = <String>{};
+    Object? firstError;
+    await runInSmallBatches(emails, (email) async {
+      final gmailId = email.gmailId;
+      if (gmailId == null) return;
+      try {
+        await send(email, gmailId);
+      } catch (err) {
+        failedIds.add(email.id);
+        firstError ??= err;
+      }
+    });
+    return (
+      emails.where((e) => !failedIds.contains(e.id)).toList(),
+      emails.where((e) => failedIds.contains(e.id)).toList(),
+      firstError,
+    );
+  }
+
   Future<void> _executeBatchAction(
     List<ScoredEmail> emails,
     TriageAction action, {
@@ -572,31 +747,20 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   }) async {
     if (emails.isEmpty) return;
     final targetIds = emails.map((e) => e.id).toSet();
-    final gmailTargets = emails
-        .where((e) => e.source == DataSourceMode.gmail && e.gmailId != null)
-        .toList();
     final shouldSyncGmail = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         (action == TriageAction.done ||
             action == TriageAction.unsub ||
             action == TriageAction.trash) &&
-        gmailTargets.isNotEmpty;
+        emails.any((e) => e.gmailId != null);
 
-    final prevActive = List<ScoredEmail>.from(_activeEmails);
-    final prevArchived = List<ScoredEmail>.from(_archivedEmails);
-    final prevSaved = List<ScoredEmail>.from(_savedForLater);
-    final prevUnsub = List<ScoredEmail>.from(_unsubEmails);
-    final prevTrashed = List<ScoredEmail>.from(_trashedEmails);
-    final prevMuted = List<String>.from(_mutedSenders);
+    final session = _session;
+    final stackBefore = _activeEmails;
 
     final existingMutedSet = _mutedSenders.toSet();
     final addedMuted = action == TriageAction.unsub
-        ? emails
-            .map((e) => e.senderEmail.toLowerCase())
-            .where((addr) => !existingMutedSet.contains(addr))
-            .toSet()
-            .toList()
-        : <String>[];
+        ? _sendersOf(emails).difference(existingMutedSet)
+        : <String>{};
 
     setState(() {
       _activeEmails =
@@ -627,54 +791,96 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           ..._unsubEmails.where((e) => !targetIds.contains(e.id)),
         ];
         if (addedMuted.isNotEmpty) {
-          _mutedSenders = {..._mutedSenders, ...addedMuted}.toList();
+          _mutedSenders = [..._mutedSenders, ...addedMuted];
+          final scored = defaultPriorityScorer.applyMutedSenders(
+            _activeEmails,
+            _mutedSenders.toSet(),
+          );
+          _activeEmails = [
+            ...scored.where((e) => !e.isMuted),
+            ...scored.where((e) => e.isMuted),
+          ];
         }
       }
     });
 
+    var completed = emails;
+    var failed = const <ScoredEmail>[];
+    Object? syncError;
     if (shouldSyncGmail) {
-      try {
-        await Future.wait(
-          gmailTargets.map((e) => switch (action) {
-                TriageAction.done => _gmailService.markAsRead(e.gmailId!),
-                TriageAction.trash => _gmailService.trashMessage(e.gmailId!),
-                _ => _gmailService.archiveMessage(e.gmailId!),
-              }),
+      (completed, failed, syncError) = await _syncEach(
+        emails,
+        (e, gmailId) => switch (action) {
+          TriageAction.done => _gmailService.markAsRead(gmailId),
+          TriageAction.trash => _gmailService.trashMessage(gmailId),
+          _ => _gmailService.archiveMessage(gmailId),
+        },
+      );
+      if (!mounted) return;
+    }
+
+    final completedMuted = addedMuted.intersection(_sendersOf(completed));
+    final notMuted = addedMuted.difference(completedMuted);
+    if (addedMuted.isNotEmpty) {
+      // The muted senders do not belong to a session, so save them first.
+      setState(() {
+        _mutedSenders =
+            _mutedSenders.where((a) => !notMuted.contains(a)).toList();
+      });
+      _prefs?.setStringList(_keyMuted, _mutedSenders);
+    }
+    if (session != _session) return;
+
+    if (failed.isNotEmpty) {
+      // Put back only the emails that failed, and the other emails from senders
+      // that are not muted now. The user can swipe other cards and load more
+      // emails while Gmail works.
+      final failedIds = failed.map((e) => e.id).toSet();
+      setState(() {
+        final moved = [
+          ..._triagedEmails.where((e) => failedIds.contains(e.id)),
+          ..._activeEmails.where(
+            (e) => notMuted.contains(e.senderEmail.toLowerCase()),
+          ),
+        ];
+        _removeFromTriaged(failedIds);
+        _activeEmails = _reinsert(
+          _activeEmails,
+          defaultPriorityScorer.applyMutedSenders(
+            moved,
+            _mutedSenders.toSet(),
+          ),
+          stackBefore,
         );
-      } catch (err) {
-        if (!mounted) return;
-        setState(() {
-          _activeEmails = prevActive;
-          _archivedEmails = prevArchived;
-          _savedForLater = prevSaved;
-          _unsubEmails = prevUnsub;
-          _trashedEmails = prevTrashed;
-          _mutedSenders = prevMuted;
-        });
-        _showToast('$err', ToastTone.unsub);
+      });
+      if (completed.isEmpty) {
+        _showToast('$syncError', ToastTone.unsub);
         return;
       }
     }
 
-    if (!mounted) return;
     setState(() {
       _history = [
         HistoryBatch(
           id: '${DateTime.now().microsecondsSinceEpoch}',
-          emails: emails,
+          emails: completed,
           action: action,
           timestamp: DateTime.now().millisecondsSinceEpoch,
           syncedToGmail: shouldSyncGmail,
-          addedMutedSenders: addedMuted,
+          addedMutedSenders: completedMuted.toList(),
         ),
         ..._history,
       ];
     });
-    _prefs?.setStringList(_keyMuted, _mutedSenders);
     _persistDemoStateIfNeeded();
     _maybeLoadMoreGmail();
 
-    if (action == TriageAction.done) {
+    if (failed.isNotEmpty) {
+      _showToast(
+        '${failed.length} of ${emails.length} emails did not change · $syncError',
+        ToastTone.unsub,
+      );
+    } else if (action == TriageAction.done) {
       _showToast(
         isBulk
             ? 'Marked ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} as read${shouldSyncGmail ? ' in Gmail' : ''}'
@@ -700,9 +906,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       );
     } else {
       final unsubUrl = !isBulk ? emails.first.unsubscribeUrl : null;
+      final senderCount = _sendersOf(emails).length;
       _showToast(
         isBulk
-            ? 'Muted ${emails.length} ${emails.length == 1 ? 'sender' : 'senders'}'
+            ? 'Muted $senderCount ${senderCount == 1 ? 'sender' : 'senders'}'
             : 'Muted · ${emails.first.senderName}',
         ToastTone.unsub,
         canUndo: true,
@@ -725,18 +932,20 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         (action == TriageAction.done ||
             action == TriageAction.unsub ||
             action == TriageAction.trash)) {
+      final session = _session;
+      final senderCount = _sendersOf(batch).length;
       final ok = await showSiftorConfirmDialog(
         context: context,
         title: action == TriageAction.done
             ? 'Mark ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} as read?'
             : action == TriageAction.trash
                 ? 'Move ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} to Trash?'
-                : 'Archive & mute ${batch.length} ${batch.length == 1 ? 'sender' : 'senders'}?',
+                : 'Archive ${batch.length} ${batch.length == 1 ? 'email' : 'emails'} & mute $senderCount ${senderCount == 1 ? 'sender' : 'senders'}?',
         description: action == TriageAction.done
             ? 'This removes the UNREAD label in your Gmail account while keeping them in your Inbox. You can Undo right afterward.'
             : action == TriageAction.trash
                 ? 'This moves these messages to your Gmail Trash. You can Undo right afterward.'
-                : 'This removes the INBOX label from these messages in Gmail and marks their senders as muted locally in Siftor.',
+                : 'This removes the INBOX label from these messages in Gmail. New mail from their senders goes to Low Priority in Siftor. You can unmute a sender in Settings.',
         confirmLabel: action == TriageAction.done
             ? 'Mark as Read'
             : action == TriageAction.trash
@@ -744,7 +953,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                 : 'Archive & Mute',
         isDanger: action == TriageAction.unsub || action == TriageAction.trash,
       );
-      if (!ok || !mounted) return;
+      if (!ok || !mounted || session != _session) return;
     }
 
     await _executeBatchAction(batch, action, isBulk: true);
@@ -759,71 +968,80 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   }
 
   Future<void> _handleUndo() async {
-    if (_history.isEmpty || _pendingExit != null) return;
+    if (_history.isEmpty || _pendingExit != null || _isUndoing) return;
     final last = _history.first;
-    final restoredIds = last.emails.map((e) => e.id).toSet();
+    final session = _session;
 
-    if (last.syncedToGmail &&
-        (last.action == TriageAction.done ||
-            last.action == TriageAction.unsub ||
-            last.action == TriageAction.trash)) {
-      try {
-        await Future.wait(
-          last.emails
-              .where((e) => e.gmailId != null)
-              .map((e) => switch (last.action) {
-                    TriageAction.done => _gmailService.markAsUnread(e.gmailId!),
-                    TriageAction.trash => _gmailService.untrashMessage(e.gmailId!),
-                    _ => _gmailService.unarchiveMessage(e.gmailId!),
-                  }),
-        );
-      } catch (err) {
-        if (mounted) _showToast('$err', ToastTone.unsub);
+    var restored = last.emails;
+    var failed = const <ScoredEmail>[];
+    Object? syncError;
+    if (last.syncedToGmail) {
+      setState(() => _isUndoing = true);
+      (restored, failed, syncError) = await _syncEach(
+        last.emails,
+        (e, gmailId) => switch (last.action) {
+          // Do not mark an email as unread if the user read it before.
+          TriageAction.done => e.item.isUnread
+              ? _gmailService.markAsUnread(gmailId)
+              : Future<void>.value(),
+          TriageAction.trash => _gmailService.untrashMessage(gmailId),
+          _ => _gmailService.unarchiveMessage(gmailId),
+        },
+      );
+      if (!mounted) return;
+      setState(() => _isUndoing = false);
+      if (session != _session) return;
+      if (restored.isEmpty) {
+        _showToast('$syncError', ToastTone.unsub);
         return;
       }
     }
 
-    if (!mounted) return;
+    final restoredIds = restored.map((e) => e.id).toSet();
+    final unmuted = last.addedMutedSenders.toSet().difference(
+          _sendersOf(failed),
+        );
     setState(() {
-      _history = _history.sublist(1);
-      _archivedEmails =
-          _archivedEmails.where((e) => !restoredIds.contains(e.id)).toList();
-      _savedForLater =
-          _savedForLater.where((e) => !restoredIds.contains(e.id)).toList();
-      _unsubEmails =
-          _unsubEmails.where((e) => !restoredIds.contains(e.id)).toList();
-      _trashedEmails =
-          _trashedEmails.where((e) => !restoredIds.contains(e.id)).toList();
-
-      if (last.addedMutedSenders.isNotEmpty) {
-        final remove = last.addedMutedSenders.toSet();
-        _mutedSenders =
-            _mutedSenders.where((a) => !remove.contains(a)).toList();
-      }
+      // Find the batch by its ID. A swipe during the request adds a new batch
+      // in front of it.
+      _history = [
+        for (final batch in _history)
+          if (batch.id != last.id)
+            batch
+          else if (failed.isNotEmpty)
+            batch.withEmails(failed),
+      ];
+      _removeFromTriaged(restoredIds);
+      _mutedSenders =
+          _mutedSenders.where((a) => !unmuted.contains(a)).toList();
 
       if (last.fromSaved) {
-        _savedForLater = [
-          ...last.emails,
-          ..._savedForLater.where((e) => !restoredIds.contains(e.id)),
-        ];
+        _savedForLater = [...restored, ..._savedForLater];
       } else {
-        _activeEmails = EmailPriorityScorer.sortScoredByTierAndTime([
-          ...last.emails,
+        _activeEmails = _sortStack([
+          ...restored,
           ..._activeEmails.where((e) => !restoredIds.contains(e.id)),
         ]);
-        _focusedEmailId = last.emails.length == 1 ? last.emails.first.id : null;
+        _focusedEmailId = restored.length == 1 ? restored.first.id : null;
       }
     });
     _prefs?.setStringList(_keyMuted, _mutedSenders);
     _persistDemoStateIfNeeded();
 
-    if (last.fromSaved) {
-      _showToast('Restored to Later · ${last.emails.first.senderName}',
-          ToastTone.neutral);
-    } else if (last.emails.length == 1) {
-      _showToast('Restored · ${last.emails.first.senderName}', ToastTone.neutral);
+    if (failed.isNotEmpty) {
+      _showToast(
+        'Restored ${restored.length} of ${last.emails.length} · $syncError',
+        ToastTone.unsub,
+      );
+    } else if (last.fromSaved) {
+      _showToast(
+        'Restored to Later · ${restored.first.senderName}',
+        ToastTone.neutral,
+      );
+    } else if (restored.length == 1) {
+      _showToast('Restored · ${restored.first.senderName}', ToastTone.neutral);
     } else {
-      _showToast('Restored ${last.emails.length} emails', ToastTone.neutral);
+      _showToast('Restored ${restored.length} emails', ToastTone.neutral);
     }
   }
 
@@ -850,12 +1068,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         autoStartRecording: autoRecord,
         onSendReply: _handleSendReply,
         signatureName: isDemo ? _demoSignature : _gmailService.displayName,
+        initialDraft: _replyDrafts[email.id],
       ),
     );
   }
 
   Future<void> _handleSendReply(ScoredEmail email, String draft) async {
     final isLive = email.source == DataSourceMode.gmail;
+    final session = _session;
     var archivedInGmail = false;
 
     if (isLive) {
@@ -864,29 +1084,37 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         return;
       }
       if (_sendingReplyIds.contains(email.id)) return;
+      // The reply sheet is closed now. Keep the text until Gmail accepts it.
+      _replyDrafts[email.id] = draft;
+      final to = email.item.replyAddress;
       final ok = await showSiftorConfirmDialog(
         context: context,
         title: 'Send reply to ${email.senderName}?',
         description:
             'From: ${_gmailEmail ?? 'your Gmail account'}\n'
-            'To: ${email.senderEmail}\n\n'
+            'To: $to\n\n'
+            '${to == email.senderEmail ? '' : 'The sender, ${email.senderEmail}, asks for replies at this different address.\n\n'}'
             'Siftor will send this reply and archive the original message.',
+        preview: draft,
         confirmLabel: 'Send Reply',
       );
-      if (!ok || !mounted) return;
+      if (!ok || !mounted || session != _session) return;
       _sendingReplyIds.add(email.id);
       try {
         await _gmailService.sendReply(
-          to: email.senderEmail,
+          to: to,
           subject: email.subject,
           body: draft,
           threadId: email.threadId,
+          messageIdHeader: email.item.messageIdHeader,
+          referencesHeader: email.item.referencesHeader,
         );
       } catch (err) {
         _sendingReplyIds.remove(email.id);
         if (mounted) _showToast('$err', ToastTone.unsub);
         return;
       }
+      _replyDrafts.remove(email.id);
       // Gmail accepted the reply. An archive failure must not look like a send
       // failure, because the user could then send the reply again.
       try {
@@ -900,6 +1128,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
 
     if (!mounted) return;
+    if (session != _session) {
+      _showToast('Sent via Gmail to ${email.senderName}', ToastTone.done);
+      return;
+    }
     setState(() {
       _activeEmails = _activeEmails.where((e) => e.id != email.id).toList();
       if (_focusedEmailId == email.id) _focusedEmailId = null;
@@ -917,6 +1149,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             replyPreview: draft,
           ),
           ..._history,
+        ];
+      } else {
+        // An older batch can contain this email, for example after Later. Undo
+        // must not return an email with a sent reply to the stack.
+        _history = [
+          for (final batch in _history)
+            if (batch.emails.any((e) => e.id != email.id))
+              batch.withEmails(
+                batch.emails.where((e) => e.id != email.id).toList(),
+              ),
         ];
       }
     });
@@ -937,7 +1179,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   void _handleMoveSavedToStack(ScoredEmail email) {
     setState(() {
       _savedForLater = _savedForLater.where((e) => e.id != email.id).toList();
-      _activeEmails = EmailPriorityScorer.sortScoredByTierAndTime([
+      _activeEmails = _sortStack([
         email,
         ..._activeEmails.where((e) => e.id != email.id),
       ]);
@@ -1004,7 +1246,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
 
     setState(() => applyStar(nextStarred));
+    _persistDemoStateIfNeeded();
 
+    final session = _session;
     final shouldSync = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         email.gmailId != null;
@@ -1012,7 +1256,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       try {
         await _gmailService.toggleStar(email.gmailId!, nextStarred);
       } catch (err) {
-        if (!mounted) return;
+        if (!mounted || session != _session) return;
         setState(() => applyStar(!nextStarred));
         _showToast('$err', ToastTone.unsub);
       }
@@ -1020,6 +1264,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   }
 
   Future<void> _handleArchiveSaved(ScoredEmail email) async {
+    final session = _session;
     final shouldSync = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         email.gmailId != null;
@@ -1031,7 +1276,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         return;
       }
     }
-    if (!mounted) return;
+    if (!mounted || session != _session) return;
+    // A second tap can arrive before the first request ends.
+    if (!_savedForLater.any((e) => e.id == email.id)) return;
     setState(() {
       _savedForLater = _savedForLater.where((e) => e.id != email.id).toList();
       _archivedEmails = [
@@ -1143,7 +1390,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                   active: _viewMode == ViewMode.saved,
                                   activeBorder: c.later.withValues(alpha: 0.45),
                                   activeBg: c.later.withValues(alpha: 0.14),
-                                  activeFg: c.laterText,
                                   onTap: () => _switchView(
                                     _viewMode == ViewMode.saved
                                         ? ViewMode.stack
@@ -1196,7 +1442,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                   active: _sourceMode == DataSourceMode.gmail,
                                   activeBorder: c.done.withValues(alpha: 0.45),
                                   activeBg: c.done.withValues(alpha: 0.12),
-                                  activeFg: c.doneText,
                                   onTap: () {
                                     HapticFeedback.selectionClick();
                                     _openPrivacyModal();
@@ -1280,7 +1525,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      'Fetching the latest 25 messages and sorting locally on your device.',
+                                      'Fetching the latest $_gmailPageSize unread messages and sorting locally on your device.',
                                       textAlign: TextAlign.center,
                                       style: SiftorTypography.sans(
                                         size: 12.5,
@@ -1301,7 +1546,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                               )
                             : _activeEmails.isEmpty &&
                                     (_sourceMode == DataSourceMode.demo ||
-                                        _nextPageToken == null)
+                                        !_hasMoreGmail)
                                 ? InboxZeroView(
                                     sourceMode: _sourceMode,
                                     emailsCleared: cleared,
@@ -1309,10 +1554,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                     estimatedMinutesSaved: minutesSaved,
                                     savedCount: _savedForLater.length,
                                     onReloadDemo: _reloadDemoInbox,
-                                    onRefreshGmail: () =>
-                                        _loadGmailInbox(onSuccessClose: () {}),
+                                    onRefreshGmail: _refreshGmail,
                                     onOpenSaved: () =>
                                         _switchView(ViewMode.saved),
+                                    onUndo: _history.isEmpty || _isUndoing
+                                        ? null
+                                        : _handleUndo,
                                   )
                                 : _activeEmails.isEmpty
                                     ? Center(
@@ -1479,7 +1726,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                               ),
                                               child: BottomActionBar(
                                                 canUndo: _history.isNotEmpty &&
-                                                    _pendingExit == null,
+                                                    _pendingExit == null &&
+                                                    !_isUndoing,
                                                 hasActiveCard:
                                                     stackCards.isNotEmpty,
                                                 onUndo: _handleUndo,
@@ -1530,7 +1778,6 @@ class _HeaderIconButton extends StatelessWidget {
     this.active = false,
     this.activeBorder,
     this.activeBg,
-    this.activeFg,
   });
 
   final Widget child;
@@ -1538,7 +1785,6 @@ class _HeaderIconButton extends StatelessWidget {
   final bool active;
   final Color? activeBorder;
   final Color? activeBg;
-  final Color? activeFg;
 
   @override
   Widget build(BuildContext context) {

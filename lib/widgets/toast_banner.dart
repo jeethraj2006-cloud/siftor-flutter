@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'link_launcher.dart';
 
 class ToastBanner extends StatelessWidget {
   const ToastBanner({
@@ -15,11 +15,11 @@ class ToastBanner extends StatelessWidget {
   final ToastMessage toast;
   final VoidCallback? onUndo;
 
-  Future<void> _openUnsubLink(String rawUrl) async {
+  Future<void> _openUnsubLink(BuildContext context, String rawUrl) async {
     final uri = Uri.tryParse(rawUrl);
     if (uri == null) return;
     if (uri.scheme != 'https' && uri.scheme != 'mailto') return;
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    await launchExternalUri(context, uri);
   }
 
   @override
@@ -64,7 +64,7 @@ class ToastBanner extends StatelessWidget {
             Expanded(
               child: Text(
                 toast.text,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: SiftorTypography.sans(
                   size: 13,
@@ -76,7 +76,7 @@ class ToastBanner extends StatelessWidget {
             if (hasLink)
               InkWell(
                 borderRadius: BorderRadius.circular(4),
-                onTap: () => _openUnsubLink(toast.actionHref!),
+                onTap: () => _openUnsubLink(context, toast.actionHref!),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,

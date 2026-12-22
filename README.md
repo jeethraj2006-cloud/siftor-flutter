@@ -7,18 +7,19 @@ Ported directly from the [Siftor](https://github.com/jeethraj2006-cloud/Siftor) 
 ## Features
 - **On-Device 3-Tier Human-First Priority Sorting** (`lib/logic/email_priority_scorer.dart`):
   - **Tier 1 (Priority):** People you emailed before. Also login codes, flights, and receipts from senders that pass DMARC, even from `noreply@` / `notifications@`.
-  - **Tier 2 (General):** Unknown senders. Alerts with pressure words such as "urgent" or "password reset" also stay here.
-  - **Tier 3 (Low Priority):** Newsletters, bulk mail, promo senders, and unsubscribe-header emails.
+  - **Tier 2 (General):** Unknown senders. Alerts with pressure words such as "urgent" or "password reset" also stay here. Bulk mail with an alert word also stays here.
+  - **Tier 3 (Low Priority):** Newsletters, bulk mail, promo senders, and unsubscribe-header emails. All mail from muted senders also goes here.
 - **Physics-Based Swipe Card Deck** with spring-back, subtle rotation, `HapticFeedback`, tilted stamps, and axis-separated vertical scrolling inside each card:
-  - **Swipe Right:** Green `DONE` stamp (Archive / Mark Done)
-  - **Swipe Left:** Amber `LATER` stamp (Save for Later / Snooze)
-  - **Swipe Down (header):** Red `UNSUB` stamp (Unsubscribe / Mute Sender)
+  - **Swipe Right:** Green `DONE` stamp (Mark as Read. The email stays in the Gmail inbox, but Siftor does not show it again.)
+  - **Swipe Left:** Amber `LATER` stamp (Save for Later. In Gmail mode, the list lasts until you close the app.)
+  - **Swipe Down (header):** Red `UNSUB` stamp (Archive and Mute Sender. New mail from the sender goes to Low Priority. You can unmute a sender in Settings.)
+  - **Star** and **Trash** buttons on each card and list row
   - **Undo** button & toast Undo to restore the last swiped card/batch
 - **Zero-Server Privacy Onboarding Card** (shown on first launch and accessible from Settings shield icon).
-- **STACK | LIST View Toggle** with instant search, `Select All` / `Clear All`, and bulk actions (`Done`, `Later`, `Unsub`).
+- **STACK | LIST View Toggle** with instant search, `Select All` / `Clear All`, and bulk actions (`Done`, `Later`, `Trash`, `Unsub`).
 - **Saved for Later View**, **Reply Bottom Sheet** (local deterministic polisher `polishNoteIntoEmail`, with a simulated voice recorder in Demo Mode only), and **Inbox Zero!** celebration screen with session stats.
 - **Demo Mode** works immediately with 12 realistic mock emails (zero login required).
-- **Live Gmail Mode** via `google_sign_in` + `googleapis` (`https://www.googleapis.com/auth/gmail.modify`) — tokens stay strictly in memory only; real emails are never written to disk.
+- **Live Gmail Mode** with `google_sign_in` + `googleapis` (`https://www.googleapis.com/auth/gmail.modify`). Siftor loads only the unread mail in your inbox. Tokens stay strictly in memory only. Siftor does not write email text to disk. When you open an attachment, Siftor puts a copy in the app cache. Siftor deletes these copies when you disconnect or start the app again.
 
 ## Android Configuration
 - **Application ID / Package name:** `com.jeeth.siftor`

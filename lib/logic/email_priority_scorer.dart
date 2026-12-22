@@ -68,6 +68,7 @@ class EmailPriorityScorer {
   ];
 
   static final RegExp _shortAlpha = RegExp(r'^[a-zA-Z]+$');
+  static final RegExp _startsWithLetter = RegExp(r'^[a-zA-Z]');
 
   static bool _matchesKeyword(String text, String keyword) {
     if (text.isEmpty) return false;
@@ -78,6 +79,21 @@ class EmailPriorityScorer {
     return text.contains(keyword);
   }
 
+  /// Finds [keyword] at the start of a word, so that "disappointment" does not
+  /// match "appointment".
+  static bool _mentions(String text, String keyword) {
+    if (!_matchesKeyword(text, keyword)) return false;
+    return !_startsWithLetter.hasMatch(keyword) ||
+        RegExp('\\b${RegExp.escape(keyword)}').hasMatch(text);
+  }
+
+  static String? _firstMention(String text, List<String> keywords) {
+    for (final kw in keywords) {
+      if (_mentions(text, kw)) return kw;
+    }
+    return null;
+  }
+
   static String? _firstMatch(String text, List<String> keywords) {
     for (final kw in keywords) {
       if (_matchesKeyword(text, kw)) return kw;
@@ -85,27 +101,42 @@ class EmailPriorityScorer {
     return null;
   }
 
-  PriorityResult score(EmailItem email) {
+  static const PriorityResult _mutedResult = PriorityResult(
+    tier: 3,
+    tierName: 'Low Priority',
+    score: 10,
+    label: 'Muted',
+    tone: PriorityTone.muted,
+    reasons: ['You muted this sender'],
+  );
+
+  static bool _isFrom(EmailItem email, Set<String> senders) =>
+      senders.contains(email.senderEmail.toLowerCase());
+
+  PriorityResult score(EmailItem email, {bool isMuted = false}) {
+    if (isMuted) return _mutedResult;
     final reasons = <String>[];
     final sender = email.senderEmail.toLowerCase();
     final subject = email.subject.toLowerCase();
     final body = email.body.toLowerCase();
     final combinedText = '$subject\n$body';
 
-    final matchedUrgent = _firstMatch(combinedText, _urgentKeywords);
+    final matchedUrgent = _firstMention(combinedText, _urgentKeywords);
     final matchedImportant =
-        _firstMatch(combinedText, _importantTransactionalKeywords);
+        _firstMention(combinedText, _importantTransactionalKeywords);
     final matchedLowSender = _firstMatch(sender, _lowPrioritySenderTokens);
-    final matchedPromo = _firstMatch(combinedText, _promoContentKeywords);
+    final matchedPromo = _firstMention(combinedText, _promoContentKeywords);
 
     final isHuman = email.isKnownContact || email.hasRepliedBefore;
-    final matchedPressure = _firstMatch(combinedText, _pressureKeywords);
+    final matchedPressure = _firstMention(combinedText, _pressureKeywords);
     final matchedAlert = matchedUrgent ?? matchedImportant;
 
-    // The sender controls the email text, so keywords alone are not proof.
+    // The sender controls the email text, so keywords alone are not proof. Bulk
+    // mail with an alert keyword goes to Tier 2.
     final isTransactionalAlert = !email.hasUnsubscribeHeader &&
         (email.isTimeSensitive ||
             (email.isSenderAuthenticated &&
+                !email.hasBulkHeader &&
                 matchedAlert != null &&
                 matchedPressure == null));
     final isUnconfirmedAlert = !email.hasUnsubscribeHeader &&
@@ -257,12 +288,38 @@ class EmailPriorityScorer {
   }
 
   /// Strict 3-tier sort: Tier 1 -> Tier 2 -> Tier 3, then newest timestamp first.
-  List<ScoredEmail> sortInbox(List<EmailItem> emails) {
+  /// [mutedSenders] contains addresses in lower case.
+  List<ScoredEmail> sortInbox(
+    List<EmailItem> emails, {
+    Set<String> mutedSenders = const {},
+  }) {
     final scored = emails
-        .map((email) => ScoredEmail(item: email, priority: score(email)))
+        .map(
+          (email) => ScoredEmail(
+            item: email,
+            priority: score(email, isMuted: _isFrom(email, mutedSenders)),
+          ),
+        )
         .toList();
     return sortScoredByTierAndTime(scored);
   }
+
+  /// Scores the emails again whose sender is now muted, or is not muted now.
+  /// The order stays the same.
+  List<ScoredEmail> applyMutedSenders(
+    List<ScoredEmail> emails,
+    Set<String> mutedSenders,
+  ) =>
+      [
+        for (final email in emails)
+          if (_isFrom(email.item, mutedSenders) == email.isMuted)
+            email
+          else
+            ScoredEmail(
+              item: email.item,
+              priority: score(email.item, isMuted: !email.isMuted),
+            ),
+      ];
 
   static List<ScoredEmail> sortScoredByTierAndTime(List<ScoredEmail> emails) {
     final copy = List<ScoredEmail>.from(emails);

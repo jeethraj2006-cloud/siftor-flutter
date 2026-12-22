@@ -38,6 +38,16 @@ Uri? normalizeLaunchableUrl(String raw) {
   return null;
 }
 
+/// Cuts [text] to at most [maxLength] UTF-16 units. The result never ends with
+/// half of a surrogate pair, because Flutter cannot draw a malformed string.
+String truncateText(String text, int maxLength) {
+  if (text.length <= maxLength) return text;
+  if (maxLength <= 0) return '';
+  final last = text.codeUnitAt(maxLength - 1);
+  final splitsPair = last >= 0xD800 && last <= 0xDBFF;
+  return text.substring(0, splitsPair ? maxLength - 1 : maxLength);
+}
+
 const Set<String> _ignoredTags = {'script', 'style', 'head', 'noscript'};
 const Set<String> _paragraphTags = {
   'p',
@@ -178,7 +188,7 @@ class _NormalizedHtmlWriter {
 
     final leadingOffset = text.indexOf(trimmed);
     text = trimmed;
-    final capped = text.length > maxLength ? text.substring(0, maxLength) : text;
+    final capped = truncateText(text, maxLength);
 
     final resultLinks = <EmailBodyLink>[];
     for (final link in _links) {
@@ -349,6 +359,17 @@ bool isSafeEmailImageSrc(String? rawSrc) {
   return (scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty;
 }
 
+/// Returns true if an `<img>` element has a safe source and is not a tracking
+/// pixel. Senders set a tracking pixel to a size of 0 or 1.
+bool isDisplayableEmailImage(Map<Object, String> attributes) {
+  final pixelSize = RegExp(r'^[01](\.0+)?(px)?$', caseSensitive: false);
+  bool isPixel(String name) =>
+      pixelSize.hasMatch(attributes[name]?.trim() ?? '');
+  return isSafeEmailImageSrc(attributes['src']) &&
+      !isPixel('width') &&
+      !isPixel('height');
+}
+
 /// Sanitizes an email HTML body for safe rendering inside `HtmlWidget`:
 /// - Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<style>`, etc.
 /// - Strips inline `on*` event handler attributes.
@@ -404,14 +425,9 @@ String sanitizeEmailHtml(String rawHtml, {int maxLength = 250000}) {
       node.attributes.remove(key);
     }
 
-    if (tag == 'img') {
-      final src = node.attributes['src'];
-      final w = node.attributes['width']?.trim();
-      final h = node.attributes['height']?.trim();
-      if (!isSafeEmailImageSrc(src) || w == '1' || h == '1') {
-        node.remove();
-        return;
-      }
+    if (tag == 'img' && !isDisplayableEmailImage(node.attributes)) {
+      node.remove();
+      return;
     }
 
     var nowInAnchor = insideAnchor;

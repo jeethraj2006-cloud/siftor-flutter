@@ -8,6 +8,7 @@ enum PriorityTone {
   general,
   newsletter,
   promo,
+  muted,
 }
 
 enum TriageAction {
@@ -94,10 +95,14 @@ class EmailItem {
     this.isTimeSensitive = false,
     this.isSenderAuthenticated = false,
     this.isStarred = false,
+    this.isUnread = false,
     required this.suggestedVoiceNote,
     this.source = DataSourceMode.demo,
     this.gmailId,
     this.threadId,
+    this.replyTo,
+    this.messageIdHeader,
+    this.referencesHeader,
     this.unsubscribeUrl,
   });
 
@@ -123,13 +128,27 @@ class EmailItem {
   /// This value does not mean that the sender is honest.
   final bool isSenderAuthenticated;
   final bool isStarred;
+
+  /// True if the message had the Gmail UNREAD label when Siftor loaded it.
+  final bool isUnread;
   final String suggestedVoiceNote;
   final DataSourceMode source;
   final String? gmailId;
   final String? threadId;
+
+  /// The Reply-To address, if it is different from [senderEmail].
+  final String? replyTo;
+
+  /// The Message-ID and References headers. A reply needs them to stay in the
+  /// same conversation in the mail app of the recipient.
+  final String? messageIdHeader;
+  final String? referencesHeader;
   final String? unsubscribeUrl;
 
-  EmailItem copyWith({bool? isStarred}) => EmailItem(
+  /// The address that receives a reply to this email.
+  String get replyAddress => replyTo ?? senderEmail;
+
+  EmailItem copyWith({bool? isStarred, bool? hasRepliedBefore}) => EmailItem(
         id: id,
         senderName: senderName,
         senderEmail: senderEmail,
@@ -143,16 +162,20 @@ class EmailItem {
         bodyLinks: bodyLinks,
         attachments: attachments,
         isKnownContact: isKnownContact,
-        hasRepliedBefore: hasRepliedBefore,
+        hasRepliedBefore: hasRepliedBefore ?? this.hasRepliedBefore,
         hasUnsubscribeHeader: hasUnsubscribeHeader,
         hasBulkHeader: hasBulkHeader,
         isTimeSensitive: isTimeSensitive,
         isSenderAuthenticated: isSenderAuthenticated,
         isStarred: isStarred ?? this.isStarred,
+        isUnread: isUnread,
         suggestedVoiceNote: suggestedVoiceNote,
         source: source,
         gmailId: gmailId,
         threadId: threadId,
+        replyTo: replyTo,
+        messageIdHeader: messageIdHeader,
+        referencesHeader: referencesHeader,
         unsubscribeUrl: unsubscribeUrl,
       );
 }
@@ -202,6 +225,7 @@ class ScoredEmail {
   String? get gmailId => item.gmailId;
   String? get threadId => item.threadId;
   String? get unsubscribeUrl => item.unsubscribeUrl;
+  bool get isMuted => priority.tone == PriorityTone.muted;
 
   ScoredEmail copyWith({EmailItem? item}) => ScoredEmail(
         item: item ?? this.item,
@@ -229,6 +253,17 @@ class HistoryBatch {
   final bool syncedToGmail;
   final bool fromSaved;
   final List<String> addedMutedSenders;
+
+  HistoryBatch withEmails(List<ScoredEmail> emails) => HistoryBatch(
+        id: id,
+        emails: emails,
+        action: action,
+        timestamp: timestamp,
+        replyPreview: replyPreview,
+        syncedToGmail: syncedToGmail,
+        fromSaved: fromSaved,
+        addedMutedSenders: addedMutedSenders,
+      );
 
   Map<String, dynamic> toDemoJson() => {
         'id': id,

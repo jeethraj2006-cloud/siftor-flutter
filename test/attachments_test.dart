@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
 import 'package:material_ui/material_ui.dart';
@@ -113,6 +116,29 @@ void main() {
     expect(sanitizeAttachmentFilename(r'C:\evil\file:name?.pdf'), 'file_name_.pdf');
     expect(sanitizeAttachmentFilename('..'), 'attachment');
     expect(sanitizeAttachmentFilename('   '), 'attachment');
+  });
+
+  test('sanitizeAttachmentFilename shortens a long name and keeps the extension',
+      () {
+    final name = sanitizeAttachmentFilename('${'long ' * 60}.pdf');
+    expect(name.length, lessThanOrEqualTo(80));
+    expect(name, endsWith('.pdf'));
+  });
+
+  test('clearAttachmentCache deletes the opened attachments', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final temp = await Directory.systemTemp.createTemp('siftor_test');
+    addTearDown(() => temp.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final cache = Directory('${temp.path}/siftor_attachments');
+    await File('${cache.path}/a/file.pdf').create(recursive: true);
+    await clearAttachmentCache();
+    expect(await cache.exists(), isFalse);
+    expect(await temp.exists(), isTrue);
   });
 
   test('EmailAttachment.formattedSize formats bytes, KB, and MB', () {

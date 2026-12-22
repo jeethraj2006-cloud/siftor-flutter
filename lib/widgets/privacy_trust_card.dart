@@ -63,6 +63,49 @@ class _GoogleLogoPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
+class _MutedSenderRow extends StatelessWidget {
+  const _MutedSenderRow({required this.sender, required this.onUnmute});
+
+  final String sender;
+  final VoidCallback onUnmute;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            sender,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: SiftorTypography.mono(
+              size: 11.5,
+              letterSpacing: 0,
+              color: c.textPrimary,
+            ),
+          ),
+        ),
+        TextButton(
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            onUnmute();
+          },
+          child: Text(
+            'UNMUTE',
+            style: SiftorTypography.mono(
+              size: 10,
+              weight: FontWeight.w600,
+              letterSpacing: 0.7,
+              color: c.accentText,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class PrivacyTrustDialog extends StatelessWidget {
   const PrivacyTrustDialog({
     super.key,
@@ -73,7 +116,8 @@ class PrivacyTrustDialog extends StatelessWidget {
     required this.isConnectingGmail,
     required this.isLoadingGmail,
     required this.syncGmailActions,
-    required this.mutedCount,
+    required this.mutedSenders,
+    required this.onUnmuteSender,
     required this.onToggleSyncGmailActions,
     required this.onConnectGmail,
     required this.onDisconnectGmail,
@@ -89,7 +133,8 @@ class PrivacyTrustDialog extends StatelessWidget {
   final bool isConnectingGmail;
   final bool isLoadingGmail;
   final bool syncGmailActions;
-  final int mutedCount;
+  final List<String> mutedSenders;
+  final ValueChanged<String> onUnmuteSender;
   final VoidCallback onToggleSyncGmailActions;
   final VoidCallback onConnectGmail;
   final VoidCallback onDisconnectGmail;
@@ -325,7 +370,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                                     ),
                                     Text(
                                       syncGmailActions
-                                          ? 'On: Done/Unsub removes INBOX label.'
+                                          ? 'On: Done marks as read. Unsub archives.'
                                           : 'Safe dry-run: swipes stay local.',
                                       style: SiftorTypography.sans(
                                         size: 11.5,
@@ -346,14 +391,28 @@ class PrivacyTrustDialog extends StatelessWidget {
                               ),
                             ],
                           ),
-                          if (mutedCount > 0) ...[
-                            const SizedBox(height: 6),
+                          if (mutedSenders.isNotEmpty) ...[
+                            const SizedBox(height: 8),
                             Text(
-                              '$mutedCount ${mutedCount == 1 ? 'SENDER' : 'SENDERS'} MUTED LOCALLY',
+                              '${mutedSenders.length} MUTED · LOW PRIORITY',
                               style: SiftorTypography.mono(
                                 size: 10,
                                 letterSpacing: 0.7,
                                 color: c.textMuted,
+                              ),
+                            ),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 132),
+                              child: ListView(
+                                shrinkWrap: true,
+                                padding: EdgeInsets.zero,
+                                children: [
+                                  for (final sender in mutedSenders)
+                                    _MutedSenderRow(
+                                      sender: sender,
+                                      onUnmute: () => onUnmuteSender(sender),
+                                    ),
+                                ],
                               ),
                             ),
                           ],

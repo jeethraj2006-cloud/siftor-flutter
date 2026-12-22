@@ -14,12 +14,16 @@ class VoiceReplySheet extends StatefulWidget {
     required this.autoStartRecording,
     required this.onSendReply,
     this.signatureName,
+    this.initialDraft,
   });
 
   final ScoredEmail email;
   final bool autoStartRecording;
   final void Function(ScoredEmail email, String draft) onSendReply;
   final String? signatureName;
+
+  /// Text of an earlier reply that Siftor did not send.
+  final String? initialDraft;
 
   @override
   State<VoiceReplySheet> createState() => _VoiceReplySheetState();
@@ -47,9 +51,14 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
-    )..repeat();
+    );
     if (_isRecording) {
       _startTimer();
+    }
+    final initialDraft = widget.initialDraft;
+    if (initialDraft != null) {
+      _draftController.text = initialDraft;
+      _hasPolishedDraft = true;
     }
     _noteController.addListener(() {
       if (_justPolished) {
@@ -71,6 +80,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
   }
 
   void _startTimer() {
+    _pulseController.repeat();
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
@@ -79,10 +89,15 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     });
   }
 
+  void _stopTimer() {
+    _pulseController.stop();
+    _timer?.cancel();
+  }
+
   void _toggleRecording() {
     HapticFeedback.selectionClick();
     if (_isRecording) {
-      _timer?.cancel();
+      _stopTimer();
       setState(() {
         _isRecording = false;
         if (_noteController.text.trim().isEmpty) {
@@ -113,7 +128,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
       _noteController.text = source;
     }
     HapticFeedback.selectionClick();
-    _timer?.cancel();
+    _stopTimer();
     final polished = _polish(source);
     _draftController.text = polished;
     setState(() {

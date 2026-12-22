@@ -16,6 +16,7 @@ class InboxZeroView extends StatelessWidget {
     required this.onReloadDemo,
     required this.onRefreshGmail,
     required this.onOpenSaved,
+    this.onUndo,
   });
 
   final DataSourceMode sourceMode;
@@ -26,6 +27,9 @@ class InboxZeroView extends StatelessWidget {
   final VoidCallback onReloadDemo;
   final VoidCallback onRefreshGmail;
   final VoidCallback onOpenSaved;
+
+  /// Restores the last action. If this is null, the view has no Undo button.
+  final VoidCallback? onUndo;
 
   @override
   Widget build(BuildContext context) {
@@ -87,7 +91,7 @@ class InboxZeroView extends StatelessWidget {
                 const SizedBox(height: 10),
                 Text(
                   isGmail
-                      ? 'Your fetched Gmail inbox batch is all clear.'
+                      ? 'You handled every unread email in your Gmail inbox.'
                       : 'Every message in your deck has been triaged locally—nothing left hanging.',
                   textAlign: TextAlign.center,
                   style: SiftorTypography.sans(
@@ -179,6 +183,39 @@ class InboxZeroView extends StatelessWidget {
                     ),
                   ),
                 ),
+
+                if (onUndo != null) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 42,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: c.border),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        onUndo!();
+                      },
+                      icon: Icon(
+                        Icons.undo_rounded,
+                        size: 15,
+                        color: c.textMuted,
+                      ),
+                      label: Text(
+                        'UNDO LAST ACTION',
+                        style: SiftorTypography.mono(
+                          size: 10.5,
+                          weight: FontWeight.w600,
+                          color: c.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
 
                 if (savedCount > 0) ...[
                   const SizedBox(height: 10),
