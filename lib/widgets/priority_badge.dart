@@ -60,6 +60,12 @@ class PriorityBadge extends StatelessWidget {
           c.textMuted,
           Icons.local_offer_outlined,
         ),
+      PriorityTone.muted => (
+          c.border,
+          Colors.transparent,
+          c.textMuted,
+          Icons.volume_off_outlined,
+        ),
     };
 
     return Container(

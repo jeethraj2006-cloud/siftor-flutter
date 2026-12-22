@@ -8,6 +8,7 @@ Future<bool> showSiftorConfirmDialog({
   required String title,
   required String description,
   required String confirmLabel,
+  String? preview,
   bool isDanger = false,
 }) async {
   final result = await showDialog<bool>(
@@ -67,6 +68,31 @@ Future<bool> showSiftorConfirmDialog({
                     color: c.textMuted,
                   ),
                 ),
+                if (preview != null) ...[
+                  const SizedBox(height: 14),
+                  Flexible(
+                    child: Container(
+                      width: double.infinity,
+                      constraints: const BoxConstraints(maxHeight: 220),
+                      decoration: BoxDecoration(
+                        color: c.surfaceDeep.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: c.border, width: 1),
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          preview,
+                          style: SiftorTypography.sans(
+                            size: 13,
+                            height: 1.5,
+                            color: c.textBody,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 22),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,

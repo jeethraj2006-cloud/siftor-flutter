@@ -20,6 +20,10 @@ import 'email_link_parser.dart';
 const String kAndroidOAuthClientId =
     '1009909565046-t704cg538garl2v44vuobgji34vdqgqp.apps.googleusercontent.com';
 
+/// Done marks an email as read. Siftor loads only unread mail, so a finished
+/// email does not return after a restart.
+const String kInboxQuery = 'in:inbox is:unread';
+
 const String kGmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
 
 const List<Color> _kAvatarPalette = [
@@ -43,6 +47,26 @@ class GmailAuthException implements Exception {
 
   @override
   String toString() => message;
+}
+
+const _sessionExpired = GmailAuthException(
+  'Your Gmail session expired. Open Settings and refresh to reconnect.',
+  statusCode: 401,
+);
+
+/// Runs [task] for each item, a few at a time, to stay below the Gmail rate
+/// limit. The results have the same order as [items].
+Future<List<R>> runInSmallBatches<T, R>(
+  List<T> items,
+  Future<R> Function(T item) task,
+) async {
+  const batchSize = 6;
+  final results = <R>[];
+  for (var i = 0; i < items.length; i += batchSize) {
+    if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 50));
+    results.addAll(await Future.wait(items.skip(i).take(batchSize).map(task)));
+  }
+  return results;
 }
 
 class _GoogleAuthHttpClient extends http.BaseClient {
@@ -71,10 +95,9 @@ class GmailService {
 
   // Strict in-memory session cache (never written to SharedPreferences or disk)
   GoogleSignInAccount? _account;
-  Map<String, String>? _authHeaders;
   final Map<String, bool> _knownContactCache = <String, bool>{};
 
-  bool get isConnected => _account != null && _authHeaders != null;
+  bool get isConnected => _account != null;
   String? get connectedEmail => _account?.email;
   String? get displayName => _account?.displayName;
 
@@ -92,12 +115,10 @@ class GmailService {
       final signInClient = _getOrCreateSignIn();
       final account = await signInClient.signInSilently();
       if (account == null) return null;
-      final headers = await account.authHeaders;
+      await account.authHeaders;
       _account = account;
-      _authHeaders = headers;
       return account.email;
     } catch (_) {
-      _authHeaders = null;
       _account = null;
       return null;
     }
@@ -125,9 +146,8 @@ class GmailService {
           'Gmail modify permission was denied. Please grant access to triage your inbox.',
         );
       }
-      final headers = await account.authHeaders;
+      await account.authHeaders;
       _account = account;
-      _authHeaders = headers;
       return account.email;
     } on GmailAuthException {
       rethrow;
@@ -139,7 +159,6 @@ class GmailService {
   }
 
   Future<void> disconnect() async {
-    _authHeaders = null;
     _account = null;
     _knownContactCache.clear();
     final signInClient = _googleSignIn;
@@ -157,32 +176,49 @@ class GmailService {
 
   Future<T> _withApi<T>(Future<T> Function(gmail.GmailApi api) run) async {
     final account = _account;
-    if (account == null) {
-      throw const GmailAuthException(
-        'Your Gmail session expired. Please reconnect.',
-        statusCode: 401,
-      );
-    }
-    final headers = await account.authHeaders;
-    _authHeaders = headers;
-    final client = _GoogleAuthHttpClient(headers);
+    if (account == null) throw _sessionExpired;
     try {
-      final api = gmail.GmailApi(client);
-      return await run(api);
+      try {
+        return await _runWithToken(account, run);
+      } on gmail.DetailedApiRequestError catch (err) {
+        if (err.status != 401) rethrow;
+        // Android can return an expired token from its cache. Clear the cache
+        // and try one more time. Gmail did not run the rejected request, so this
+        // cannot send a reply twice.
+        try {
+          await account.clearAuthCache();
+        } catch (_) {
+          throw err;
+        }
+        return await _runWithToken(account, run);
+      }
     } on gmail.DetailedApiRequestError catch (err) {
       if (err.status == 401) {
-        _authHeaders = null;
-        _account = null;
-        _knownContactCache.clear();
-        throw const GmailAuthException(
-          'Your Gmail session expired. Please reconnect.',
-          statusCode: 401,
-        );
+        // Do not sign out an account that the user connected in the meantime.
+        if (identical(_account, account)) {
+          _account = null;
+          _knownContactCache.clear();
+        }
+        throw _sessionExpired;
       }
       throw GmailAuthException(
         err.message ?? 'Gmail API error (${err.status}).',
         statusCode: err.status,
       );
+    } on http.ClientException {
+      throw const GmailAuthException(
+        'Siftor cannot reach Gmail. Check your internet connection.',
+      );
+    }
+  }
+
+  Future<T> _runWithToken<T>(
+    GoogleSignInAccount account,
+    Future<T> Function(gmail.GmailApi api) run,
+  ) async {
+    final client = _GoogleAuthHttpClient(await account.authHeaders);
+    try {
+      return await run(gmail.GmailApi(client));
     } finally {
       client.close();
     }
@@ -207,7 +243,7 @@ class GmailService {
 
       final listResp = await api.users.messages.list(
         'me',
-        q: 'in:inbox',
+        q: kInboxQuery,
         maxResults: maxResults,
         pageToken: pageToken,
       );
@@ -228,51 +264,32 @@ class GmailService {
         );
       }
 
-      final fetchedMessages = <gmail.Message>[];
-      const chunkSize = 6;
-      for (var i = 0; i < ids.length; i += chunkSize) {
-        if (i > 0 && ids.length > 20) {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
-        final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
-        final chunk = ids.sublist(i, end);
-        final fetched = await Future.wait(
-          chunk.map(
-            (id) => api.users.messages.get('me', id, format: 'full'),
-          ),
-        );
-        fetchedMessages.addAll(fetched);
-      }
-
-      final items = fetchedMessages.map(mapMessageToEmailItem).toList();
+      final fetchedMessages =
+          await runInSmallBatches(ids, (id) => _getMessage(api, id));
+      final items = fetchedMessages
+          .whereType<gmail.Message>()
+          .map(mapMessageToEmailItem)
+          // The Gmail search index can be some seconds behind the labels.
+          .where((item) => item.isUnread)
+          .toList();
       final uncachedCandidates = items
           .where(_canBeKnownContact)
           .map((e) => e.senderEmail.toLowerCase())
           .toSet()
           .where((addr) => !_knownContactCache.containsKey(addr))
           .toList();
-      for (var i = 0; i < uncachedCandidates.length; i += chunkSize) {
-        if (i > 0 && uncachedCandidates.length > chunkSize) {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
-        final chunk = uncachedCandidates.skip(i).take(chunkSize).toList();
-        final known = await Future.wait(
-          chunk.map((address) => _hasWrittenTo(api, address)),
-        );
-        for (var j = 0; j < chunk.length; j++) {
-          _knownContactCache[chunk[j]] = known[j];
-        }
-      }
+      await runInSmallBatches(uncachedCandidates, (address) async {
+        final known = await _hasWrittenTo(api, address);
+        // Do not remember a failed lookup. The next page tries again.
+        if (known != null) _knownContactCache[address] = known;
+      });
 
       final results = [
-        for (var i = 0; i < items.length; i++)
-          (_knownContactCache[items[i].senderEmail.toLowerCase()] ?? false) &&
-                  _canBeKnownContact(items[i])
-              ? mapMessageToEmailItem(
-                  fetchedMessages[i],
-                  hasRepliedBefore: true,
-                )
-              : items[i],
+        for (final item in items)
+          (_knownContactCache[item.senderEmail.toLowerCase()] ?? false) &&
+                  _canBeKnownContact(item)
+              ? item.copyWith(hasRepliedBefore: true)
+              : item,
       ];
       return (
         email: profileEmail,
@@ -280,6 +297,17 @@ class GmailService {
         nextPageToken: nextToken,
       );
     });
+  }
+
+  /// Returns null if the message no longer exists. Another mail app can delete
+  /// it after Gmail returns the list.
+  Future<gmail.Message?> _getMessage(gmail.GmailApi api, String id) async {
+    try {
+      return await api.users.messages.get('me', id, format: 'full');
+    } on gmail.DetailedApiRequestError catch (err) {
+      if (err.status == 404) return null;
+      rethrow;
+    }
   }
 
   static final RegExp _plainAddress = RegExp(r'^[\w.+\-]+@[\w.\-]+$');
@@ -297,8 +325,9 @@ class GmailService {
       !_automatedAddress.hasMatch(item.senderEmail) &&
       _plainAddress.hasMatch(item.senderEmail);
 
-  /// Looks in the Sent folder for an email to [address].
-  Future<bool> _hasWrittenTo(gmail.GmailApi api, String address) async {
+  /// Looks in the Sent folder for an email to [address]. Returns null if the
+  /// lookup failed.
+  Future<bool?> _hasWrittenTo(gmail.GmailApi api, String address) async {
     try {
       final sent = await api.users.messages.list(
         'me',
@@ -322,9 +351,9 @@ class GmailService {
       return false;
     } on gmail.DetailedApiRequestError catch (err) {
       if (err.status == 401) rethrow;
-      return false;
+      return null;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
@@ -347,10 +376,9 @@ class GmailService {
     final domain = senderEmail.toLowerCase().split('@').last;
     if (domain.isEmpty) return false;
     // The sender controls quoted text and comments. Remove them first.
-    final results = _header(headers, 'Authentication-Results')
-        .toLowerCase()
-        .replaceAll(RegExp(r'"[^"]*"'), '')
-        .replaceAll(RegExp(r'\([^()]*\)'), '')
+    final results = _withoutQuotesAndComments(
+      _header(headers, 'Authentication-Results').toLowerCase(),
+    )
         .split(';')
         .map((s) => s.trim())
         .toList();
@@ -364,6 +392,31 @@ class GmailService {
       }
     }
     return false;
+  }
+
+  /// Removes quoted strings and comments from a header value. Comments can
+  /// contain other comments, and a backslash escapes the next character. If a
+  /// quote or a comment does not end, this removes the rest of the value.
+  static String _withoutQuotesAndComments(String value) {
+    final result = StringBuffer();
+    var inQuotes = false;
+    var commentDepth = 0;
+    for (var i = 0; i < value.length; i++) {
+      final char = value[i];
+      final isOutside = !inQuotes && commentDepth == 0;
+      if (char == r'\') {
+        i++;
+      } else if (char == '"' && commentDepth == 0) {
+        inQuotes = !inQuotes;
+      } else if (char == '(' && !inQuotes) {
+        commentDepth++;
+      } else if (char == ')' && commentDepth > 0) {
+        commentDepth--;
+      } else if (isOutside) {
+        result.write(char);
+      }
+    }
+    return result.toString();
   }
 
   Future<void> archiveMessage(String gmailId) async {
@@ -428,6 +481,12 @@ class GmailService {
   Future<void> untrashMessage(String gmailId) async {
     await _withApi((api) async {
       await api.users.messages.untrash('me', gmailId);
+      // Gmail removes the INBOX label when it moves a message to Trash.
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(addLabelIds: ['INBOX']),
+        'me',
+        gmailId,
+      );
     });
   }
 
@@ -446,10 +505,7 @@ class GmailService {
       if (data == null || data.isEmpty) {
         throw const GmailAuthException('Attachment data is empty.');
       }
-      final normalized = data.replaceAll('-', '+').replaceAll('_', '/');
-      final padLen = (4 - (normalized.length % 4)) % 4;
-      final padded = normalized + ('=' * padLen);
-      return base64.decode(padded);
+      return base64Url.decode(base64Url.normalize(data));
     });
   }
 
@@ -524,22 +580,16 @@ class GmailService {
     required String subject,
     required String body,
     String? threadId,
+    String? messageIdHeader,
+    String? referencesHeader,
   }) async {
-    final safeTo = to.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
-    final safeSubject = subject.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
-    final replySubject = RegExp(r'^re:', caseSensitive: false).hasMatch(safeSubject)
-        ? safeSubject
-        : 'Re: $safeSubject';
-
-    final rawMime = [
-      'To: $safeTo',
-      'Subject: $replySubject',
-      'Content-Type: text/plain; charset="UTF-8"',
-      'MIME-Version: 1.0',
-      '',
-      body,
-    ].join('\r\n');
-
+    final rawMime = buildReplyMime(
+      to: to,
+      subject: subject,
+      body: body,
+      messageIdHeader: messageIdHeader,
+      referencesHeader: referencesHeader,
+    );
     final encoded = base64Url.encode(utf8.encode(rawMime)).replaceAll('=', '');
 
     await _withApi((api) async {
@@ -551,6 +601,66 @@ class GmailService {
         'me',
       );
     });
+  }
+
+  /// Builds the RFC 5322 text of a reply.
+  @visibleForTesting
+  static String buildReplyMime({
+    required String to,
+    required String subject,
+    required String body,
+    String? messageIdHeader,
+    String? referencesHeader,
+  }) {
+    String oneLine(String? value) =>
+        (value ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    final safeSubject = oneLine(subject);
+    final replySubject =
+        RegExp(r'^re:', caseSensitive: false).hasMatch(safeSubject)
+            ? safeSubject
+            : 'Re: $safeSubject';
+    final messageId = oneLine(messageIdHeader);
+    final references = oneLine('${referencesHeader ?? ''} $messageId');
+    final encodedBody = base64
+        .encode(utf8.encode(body.replaceAll(RegExp(r'\r\n?|\n'), '\r\n')))
+        .replaceAllMapped(RegExp('.{76}'), (m) => '${m[0]}\r\n');
+
+    return [
+      'To: ${oneLine(to)}',
+      'Subject: ${_encodeHeaderText(replySubject)}',
+      if (messageId.isNotEmpty) ...[
+        'In-Reply-To: $messageId',
+        // One reference on each line, because a header line has a length limit.
+        'References: ${references.replaceAll(' ', '\r\n ')}',
+      ],
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      encodedBody,
+    ].join('\r\n');
+  }
+
+  /// Encodes header text that is not ASCII, as RFC 2047 requires. Each encoded
+  /// word has a limit of 75 characters and must contain complete characters.
+  static String _encodeHeaderText(String text) {
+    if (RegExp(r'^[\x20-\x7E]*$').hasMatch(text)) return text;
+    const maxBytes = 45;
+    final words = <String>[];
+    var bytes = <int>[];
+    void flush() {
+      words.add('=?UTF-8?B?${base64.encode(bytes)}?=');
+      bytes = <int>[];
+    }
+
+    for (final rune in text.runes) {
+      final encoded = utf8.encode(String.fromCharCode(rune));
+      if (bytes.length + encoded.length > maxBytes) flush();
+      bytes.addAll(encoded);
+    }
+    flush();
+    return words.join('\r\n ');
   }
 
   static String _header(List<gmail.MessagePartHeader>? headers, String name) {
@@ -587,19 +697,33 @@ class GmailService {
     );
   }
 
+  /// Returns the addresses in a Reply-To header, or null if the header has none
+  /// or gives only [senderEmail].
+  static String? _parseReplyTo(String header, String senderEmail) {
+    if (header.isEmpty || header.length > 2000) return null;
+    // Split at commas that are not inside a quoted name.
+    final addresses = header
+        .split(RegExp(r',(?=(?:[^"]*"[^"]*")*[^"]*$)'))
+        .map((part) => _parseSender(part).email)
+        .where(_plainAddress.hasMatch)
+        .toSet();
+    final isSender = addresses.length == 1 &&
+        addresses.single.toLowerCase() == senderEmail.toLowerCase();
+    return addresses.isEmpty || isSender ? null : addresses.join(', ');
+  }
+
   static String _buildInitials(String name) {
     final parts = name
-        .replaceAll(RegExp(r'[^a-zA-Z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}\s]', unicode: true), ' ')
         .trim()
         .split(RegExp(r'\s+'))
         .where((p) => p.isNotEmpty)
         .toList();
     if (parts.isEmpty) return '??';
-    if (parts.length == 1) {
-      final p = parts.first;
-      return p.substring(0, p.length >= 2 ? 2 : 1).toUpperCase();
-    }
-    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    final initials = parts.length == 1
+        ? parts.first.runes.take(2)
+        : [parts.first.runes.first, parts.last.runes.first];
+    return String.fromCharCodes(initials).toUpperCase();
   }
 
   static Color _pickAvatarColor(String seed) {
@@ -623,7 +747,7 @@ class GmailService {
       final period = date.hour >= 12 ? 'PM' : 'AM';
       return '$hour12:$minute $period';
     }
-    final yesterday = now.subtract(const Duration(days: 1));
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
     if (date.year == yesterday.year &&
         date.month == yesterday.month &&
         date.day == yesterday.day) {
@@ -643,15 +767,16 @@ class GmailService {
       'Nov',
       'Dec',
     ];
-    return '${months[date.month - 1]} ${date.day}';
+    final monthAndDay = '${months[date.month - 1]} ${date.day}';
+    return date.year == now.year ? monthAndDay : '$monthAndDay, ${date.year}';
   }
 
   static String _decodeBase64Url(String encoded) {
     try {
-      final normalized = encoded.replaceAll('-', '+').replaceAll('_', '/');
-      final padLen = (4 - (normalized.length % 4)) % 4;
-      final padded = normalized + ('=' * padLen);
-      return utf8.decode(base64.decode(padded), allowMalformed: true);
+      return utf8.decode(
+        base64Url.decode(base64Url.normalize(encoded)),
+        allowMalformed: true,
+      );
     } catch (_) {
       return '';
     }
@@ -689,6 +814,8 @@ class GmailService {
     }
     return null;
   }
+
+  static const int _maxBodyLength = 3500;
 
   @visibleForTesting
   static EmailItem mapMessageToEmailItem(
@@ -728,25 +855,31 @@ class GmailService {
     }
 
     if (plain != null && plain.trim().isNotEmpty) {
-      body = plain
+      final text = plain
           .replaceAll('\r\n', '\n')
           .replaceAll(RegExp(r'\n{3,}'), '\n\n')
           .trim();
-      if (body.length > 3500) {
-        body = body.substring(0, 3500);
+      body = truncateText(text, _maxBodyLength);
+      // The card shows the full HTML body if there is one.
+      if (body.length < text.length && bodyHtml == null) {
+        body = '$body\n\n[Message shortened. Open Gmail to read the rest.]';
       }
     } else if (rawHtml != null && rawHtml.trim().isNotEmpty) {
-      final extracted = extractHtmlTextAndLinks(rawHtml, maxLength: 3500);
+      final extracted =
+          extractHtmlTextAndLinks(rawHtml, maxLength: _maxBodyLength);
       body = extracted.text;
       bodyLinks = extracted.links;
     } else if ((msg.snippet ?? '').trim().isNotEmpty) {
-      final extracted = extractHtmlTextAndLinks(msg.snippet!, maxLength: 3500);
+      final extracted =
+          extractHtmlTextAndLinks(msg.snippet!, maxLength: _maxBodyLength);
       body = extracted.text;
       bodyLinks = extracted.links;
     } else {
       body = '(No preview available)';
     }
 
+    final messageIdHeader = _header(headers, 'Message-ID');
+    final referencesHeader = _header(headers, 'References');
     final labelIds = msg.labelIds ?? const <String>[];
     final isPromoOrSocial = labelIds.contains('CATEGORY_PROMOTIONS') ||
         labelIds.contains('CATEGORY_SOCIAL');
@@ -771,6 +904,10 @@ class GmailService {
       hasRepliedBefore: hasRepliedBefore,
       isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),
       isStarred: labelIds.contains('STARRED'),
+      isUnread: labelIds.contains('UNREAD'),
+      replyTo: _parseReplyTo(_header(headers, 'Reply-To'), sender.email),
+      messageIdHeader: messageIdHeader.isEmpty ? null : messageIdHeader,
+      referencesHeader: referencesHeader.isEmpty ? null : referencesHeader,
       hasUnsubscribeHeader: hasUnsubHeader,
       hasBulkHeader: hasBulkHeader || isPromoOrSocial,
       unsubscribeUrl: _extractUnsubscribeUrl(unsubHeader),

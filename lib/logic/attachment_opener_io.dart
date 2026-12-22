@@ -4,17 +4,11 @@ import 'dart:typed_data';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Sanitizes an attachment filename to prevent path traversal when saving to
-/// the app's temporary cache directory.
-String sanitizeAttachmentFilename(String raw) {
-  final base = raw
-      .replaceAll('\\', '/')
-      .split('/')
-      .last
-      .replaceAll(RegExp(r'[\x00-\x1F<>:"|?*]'), '_')
-      .trim();
-  if (base.isEmpty || base == '.' || base == '..') return 'attachment';
-  return base;
+import 'attachment_filename.dart';
+
+Future<Directory> _attachmentDirectory() async {
+  final tempDir = await getTemporaryDirectory();
+  return Directory('${tempDir.path}${Platform.pathSeparator}siftor_attachments');
 }
 
 /// Writes [bytes] into a temp directory and opens the file natively.
@@ -25,18 +19,22 @@ Future<String?> saveAndOpenAttachment({
   required Uint8List bytes,
 }) async {
   try {
-    final tempDir = await getTemporaryDirectory();
-    final dir = Directory('${tempDir.path}${Platform.pathSeparator}siftor_attachments');
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
+    final root = await _attachmentDirectory();
+    await root.create(recursive: true);
+    // A new folder for each file. Two attachments can have the same name, and
+    // the first one can still be open in a viewer.
+    final dir = await root.createTemp();
     final safeName = sanitizeAttachmentFilename(filename);
     final file = File('${dir.path}${Platform.pathSeparator}$safeName');
     await file.writeAsBytes(bytes, flush: true);
 
+    // Many senders label a PDF as a generic binary file, and no viewer opens
+    // that type. With no type, the plugin uses the file extension.
+    final isGenericType =
+        mimeType.isEmpty || mimeType == 'application/octet-stream';
     final result = await OpenFilex.open(
       file.path,
-      type: mimeType.isNotEmpty ? mimeType : null,
+      type: isGenericType ? null : mimeType,
     );
     if (result.type != ResultType.done) {
       return result.message.isNotEmpty
@@ -46,5 +44,15 @@ Future<String?> saveAndOpenAttachment({
     return null;
   } catch (err) {
     return 'Could not open attachment: $err';
+  }
+}
+
+/// Deletes the copies of attachments that the user opened.
+Future<void> clearAttachmentCache() async {
+  try {
+    final root = await _attachmentDirectory();
+    if (await root.exists()) await root.delete(recursive: true);
+  } catch (_) {
+    // The operating system also clears this directory.
   }
 }

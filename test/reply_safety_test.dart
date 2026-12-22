@@ -64,6 +64,8 @@ class FakeGmail extends GmailService {
     required String subject,
     required String body,
     String? threadId,
+    String? messageIdHeader,
+    String? referencesHeader,
   }) async {
     if (failSend) throw const GmailAuthException('send failed');
     sends++;

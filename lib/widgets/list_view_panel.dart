@@ -113,7 +113,10 @@ class _ListViewPanelState extends State<ListViewPanel> {
       children: [
         NotificationListener<ScrollNotification>(
           onNotification: (notification) {
+            // The search field also sends scroll notifications. Use only the
+            // notifications of the list, which have a depth of 0.
             if (widget.onNearBottom != null &&
+                notification.depth == 0 &&
                 notification.metrics.pixels >=
                     notification.metrics.maxScrollExtent - 400) {
               widget.onNearBottom!();

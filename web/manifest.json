@@ -1,11 +1,11 @@
 {
-    "name": "siftor_flutter",
-    "short_name": "siftor_flutter",
+    "name": "Siftor",
+    "short_name": "Siftor",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#1C1A17",
     "theme_color": "#1C1A17",
-    "description": "A new Flutter project.",
+    "description": "Swipe-based email triage that sorts your inbox on your device.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -9,8 +9,9 @@ String _extractFirstName(String fullName) {
   }
   final first = safeName.split(RegExp(r'\s+')).first;
   if (first.length < 2) return 'there';
+  // Match full words, so that "Claire" does not match "air".
   if (RegExp(
-    r'team|alerts|desk|support|club|air|shop|studio|bank|weekly|digest|cloud',
+    r'\b(team|alerts|desk|support|club|air|shop|studio|bank|weekly|digest)\b|\bcloud',
     caseSensitive: false,
   ).hasMatch(safeName)) {
     return 'there';
@@ -79,9 +80,12 @@ String polishNoteIntoEmail(
       .replaceAll(RegExp(r'\bmin\b', caseSensitive: false), 'minutes')
       .replaceAll(RegExp(r'\bmins\b', caseSensitive: false), 'minutes')
       .replaceAll(RegExp(r'\bwk\b', caseSensitive: false), 'week')
-      .replaceAll(RegExp(r'\bw\/(?=\s|\w|$)', caseSensitive: false), 'with')
+      .replaceAll(RegExp(r'\bw\/o\b', caseSensitive: false), 'without')
+      .replaceAll(RegExp(r'\bw\/(?=\w)', caseSensitive: false), 'with ')
+      .replaceAll(RegExp(r'\bw\/(?=\s|$)', caseSensitive: false), 'with')
+      // Skip the minutes of a time such as "10:30pm".
       .replaceAllMapped(
-        RegExp(r'\b(\d{1,2})\s*(am|pm)\b', caseSensitive: false),
+        RegExp(r'(?<![:\d])(\d{1,2})\s*(am|pm)\b', caseSensitive: false),
         (m) => '${m[1]}:00 ${m[2]!.toUpperCase()}',
       )
       .replaceAllMapped(
@@ -116,12 +120,18 @@ String polishNoteIntoEmail(
     segments.add('Thanks for the note.');
   }
 
+  // Change an opening word only if more text comes after it.
   var polishedCore = body
-      .replaceFirst(RegExp(r'^yeah[,]?\s*', caseSensitive: false), '')
-      .replaceFirst(RegExp(r'^yep[,]?\s*', caseSensitive: false), '')
-      .replaceFirst(RegExp(r'^sure[,]?\s*', caseSensitive: false), 'Sure, ')
       .replaceFirst(
-        RegExp(r'^sounds good[,]?\s*', caseSensitive: false),
+        RegExp(r'^(yeah|yep)\b[,.!]?\s*', caseSensitive: false),
+        '',
+      )
+      .replaceFirst(
+        RegExp(r'^sure\b[,]?\s+(?=\w)', caseSensitive: false),
+        'Sure, ',
+      )
+      .replaceFirst(
+        RegExp(r'^sounds good\b[,]?\s+(?=\w)', caseSensitive: false),
         'That sounds good—',
       )
       .replaceFirst(RegExp(r'^free\s+', caseSensitive: false), "I'm free ")
@@ -129,12 +139,13 @@ String polishNoteIntoEmail(
         RegExp(r'\btell\s+(her|him|them)\b', caseSensitive: false),
         'let you know',
       )
-      .replaceAll(
-        RegExp(r'\bwill send\b', caseSensitive: false),
+      // Add a subject only at the start, where the note has none.
+      .replaceFirst(
+        RegExp(r'^will send\b', caseSensitive: false),
         "I'll send",
       )
-      .replaceAll(
-        RegExp(r'\bneed to reschedule\b', caseSensitive: false),
+      .replaceFirst(
+        RegExp(r'^need to reschedule\b', caseSensitive: false),
         'I need to reschedule',
       );
 
@@ -144,7 +155,7 @@ String polishNoteIntoEmail(
           .hasMatch(polishedCore) &&
       segments.isNotEmpty) {
     segments[0] = polishedCore;
-  } else {
+  } else if (polishedCore.isNotEmpty) {
     segments.add(polishedCore);
   }
 
