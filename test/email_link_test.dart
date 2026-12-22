@@ -436,5 +436,143 @@ void main() {
       expect(email.bodyHtml, contains('https://cdn.example/logo.png'));
       expect(email.bodyHtml, contains('href="https://starterstory.example/post"'));
     });
+
+    test('normalizeEmailTables flattens Google Security Alert nested tables and keeps data tables',
+        () {
+      const googleAlert = '''
+<table border="0" cellspacing="0" cellpadding="0" style="padding-bottom:20px;max-width:516px;min-width:220px">
+  <tr>
+    <td width="8" style="width:8px"></td>
+    <td>
+      <table border="0" cellspacing="0" cellpadding="0" width="100%" style="border:1px solid #dadce0;border-radius:8px;padding:40px 32px">
+        <tr>
+          <td style="padding:24px 36px;text-align:center">
+            <p>A new sign-in on Android device</p>
+            <a href="https://myaccount.google.com/notifications">Check activity</a>
+          </td>
+        </tr>
+      </table>
+    </td>
+    <td width="8" style="width:8px">&nbsp;</td>
+  </tr>
+</table>
+<table>
+  <tr><td>Item</td><td>Qty</td><td>Price</td></tr>
+  <tr><td>Coffee</td><td>2</td><td>\$8</td></tr>
+</table>
+''';
+      final normalized = normalizeEmailTables(googleAlert);
+      expect(normalized, isNot(contains('max-width:516px')));
+      expect(normalized, isNot(contains('min-width:220px')));
+      expect(normalized, isNot(contains('width="8"')));
+      expect(normalized, isNot(contains('padding:40px 32px')));
+      expect(normalized, contains('padding:40px 12px'));
+      expect(normalized, contains('padding:24px 12px'));
+      expect(normalized, contains('A new sign-in on Android device'));
+      expect(normalized, contains('href="https://myaccount.google.com/notifications"'));
+      // Genuine 3-column data table remains a <table>.
+      expect(normalized, contains('<table>'));
+      expect(normalized, contains('Coffee'));
+    });
+  });
+
+  group('Google Security Alert layout & TEXT/HTML toggle', () {
+    testWidgets(
+        'renders nested table email across full card width and toggles TEXT/HTML',
+        (tester) async {
+      final opened = <Uri>[];
+      final swiped = <TriageAction>[];
+
+      const alertHtml = '''
+<table border="0" cellspacing="0" cellpadding="0" width="100%" style="padding-bottom:20px;max-width:516px;min-width:220px">
+  <tbody>
+    <tr>
+      <td width="8" style="width:8px"></td>
+      <td>
+        <table border="0" cellspacing="0" cellpadding="0" width="100%" style="border:1px solid #dadce0;border-radius:8px;padding:40px 20px">
+          <tbody>
+            <tr>
+              <td style="padding:20px 32px">
+                <p>A new sign-in on your Google Account was detected on Android.</p>
+                <p><a href="https://myaccount.google.com/notifications">Check activity</a></p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+      <td width="8" style="width:8px">&nbsp;</td>
+    </tr>
+  </tbody>
+</table>
+''';
+
+      final card = _makeScoredEmail(
+        body:
+            'A new sign-in on your Google Account was detected on Android.\n\nhttps://myaccount.google.com/notifications',
+        bodyHtml: alertHtml,
+      );
+
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        opened.clear();
+        swiped.clear();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildSiftorTheme(brightness),
+            home: Scaffold(
+              body: SizedBox(
+                width: 390,
+                height: 700,
+                child: SwipeCardDeck(
+                  cards: [card],
+                  pendingExit: null,
+                  onSwipeCommit: (_, action) => swiped.add(action),
+                  onClearPendingExit: () {},
+                  onOpenLink: (uri) async => opened.add(uri),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final rect = tester.getRect(
+          find.textContaining('A new sign-in on your Google Account',
+              findRichText: true),
+        );
+        // Full card width (~320px minus small padding), never squeezed to 1-2 chars wide!
+        expect(rect.width, greaterThan(200));
+
+        // Clicking link opens externally without swiping.
+        await tester.tapOnText(find.textRange.ofSubstring('Check activity'));
+        await tester.pump();
+        expect(
+          opened.map((u) => u.toString()).toList(),
+          ['https://myaccount.google.com/notifications'],
+        );
+        expect(swiped, isEmpty);
+
+        // Toggle to plain TEXT view and back to HTML view.
+        await tester.tap(find.text('VIEW TEXT'));
+        await tester.pumpAndSettle();
+        expect(find.byType(HtmlWidget), findsNothing);
+        expect(find.text('VIEW HTML'), findsOneWidget);
+        await tester.tapOnText(
+          find.textRange.ofSubstring('https://myaccount.google.com/notifications'),
+        );
+        await tester.pump();
+        expect(opened.length, 2);
+
+        await tester.tap(find.text('VIEW HTML'));
+        await tester.pumpAndSettle();
+        expect(find.byType(HtmlWidget), findsOneWidget);
+
+        // Horizontal swipe on body still commits DONE.
+        await tester.dragFrom(rect.center, const Offset(220, 0));
+        await tester.pumpAndSettle();
+        expect(swiped, [TriageAction.done]);
+      }
+    });
   });
 }

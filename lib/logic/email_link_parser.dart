@@ -370,6 +370,226 @@ bool isDisplayableEmailImage(Map<Object, String> attributes) {
       !isPixel('height');
 }
 
+const Set<String> _tableTags = {
+  'table',
+  'tbody',
+  'thead',
+  'tfoot',
+  'tr',
+  'td',
+  'th',
+};
+
+const Set<String> _droppedTableCssProps = {
+  'width',
+  'min-width',
+  'max-width',
+  'table-layout',
+  'margin-left',
+  'margin-right',
+};
+
+final RegExp _pxValuePattern =
+    RegExp(r'^(-?\d+(?:\.\d+)?)\s*(px|pt|em|rem|%)?$', caseSensitive: false);
+
+String? _capHorizontalLength(String token, {double maxPx = 12}) {
+  final t = token.trim();
+  if (t.isEmpty) return null;
+  final match = _pxValuePattern.firstMatch(t);
+  if (match == null) return t;
+  final value = double.tryParse(match.group(1)!) ?? 0;
+  final unit = (match.group(2) ?? 'px').toLowerCase();
+  if (value <= 0) return '0';
+  if (unit == '%') {
+    return value > 4 ? '4%' : t;
+  }
+  if (unit == 'em' || unit == 'rem') {
+    return value > 0.75 ? '${maxPx.toInt()}px' : t;
+  }
+  return value > maxPx ? '${maxPx.toInt()}px' : t;
+}
+
+String _sanitizeTableInlineStyle(String rawStyle) {
+  final kept = <String>[];
+  for (final decl in rawStyle.split(';')) {
+    final colon = decl.indexOf(':');
+    if (colon <= 0) continue;
+    final prop = decl.substring(0, colon).trim().toLowerCase();
+    final value = decl.substring(colon + 1).trim();
+    if (prop.isEmpty || value.isEmpty) continue;
+    if (_droppedTableCssProps.contains(prop)) continue;
+
+    if (prop == 'padding-left' || prop == 'padding-right') {
+      final capped = _capHorizontalLength(value);
+      if (capped != null) kept.add('$prop:$capped');
+      continue;
+    }
+
+    if (prop == 'padding' || prop == 'margin') {
+      final parts = value.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+      if (parts.length == 1) {
+        final h = prop == 'margin' ? '0' : (_capHorizontalLength(parts[0]) ?? parts[0]);
+        kept.add('$prop:${parts[0]} $h');
+      } else if (parts.length == 2) {
+        final h = prop == 'margin' ? '0' : (_capHorizontalLength(parts[1]) ?? parts[1]);
+        kept.add('$prop:${parts[0]} $h');
+      } else if (parts.length == 3) {
+        final h = prop == 'margin' ? '0' : (_capHorizontalLength(parts[1]) ?? parts[1]);
+        kept.add('$prop:${parts[0]} $h ${parts[2]}');
+      } else if (parts.length >= 4) {
+        final r = prop == 'margin' ? '0' : (_capHorizontalLength(parts[1]) ?? parts[1]);
+        final l = prop == 'margin' ? '0' : (_capHorizontalLength(parts[3]) ?? parts[3]);
+        kept.add('$prop:${parts[0]} $r ${parts[2]} $l');
+      }
+      continue;
+    }
+
+    kept.add('$prop:$value');
+  }
+  return kept.join(';');
+}
+
+void _cleanTableElementAttributes(dom.Element el) {
+  el.attributes.remove('width');
+  el.attributes.remove('min-width');
+  el.attributes.remove('max-width');
+  final cellPadding = int.tryParse(el.attributes['cellpadding']?.trim() ?? '');
+  if (cellPadding != null && cellPadding > 8) {
+    el.attributes['cellpadding'] = '8';
+  }
+  final style = el.attributes['style'];
+  if (style != null) {
+    final cleaned = _sanitizeTableInlineStyle(style);
+    if (cleaned.isEmpty) {
+      el.attributes.remove('style');
+    } else {
+      el.attributes['style'] = cleaned;
+    }
+  }
+}
+
+bool _isEmptySpacerCell(dom.Element cell) {
+  if (cell.querySelector('img,a,input,button,svg,hr,br') != null) return false;
+  final text = cell.text.replaceAll('\u00A0', ' ').trim();
+  return text.isEmpty;
+}
+
+dom.Element _cloneAsDiv(
+  dom.Element source, {
+  bool fullWidth = false,
+  bool moveChildren = true,
+}) {
+  final div = dom.Element.tag('div');
+  final style = source.attributes['style'] ?? '';
+  final cleaned = _sanitizeTableInlineStyle(style);
+  final nextStyle = fullWidth
+      ? (cleaned.isEmpty ? 'width:100%' : 'width:100%;$cleaned')
+      : cleaned;
+  if (nextStyle.isNotEmpty) {
+    div.attributes['style'] = nextStyle;
+  }
+  final align = source.attributes['align']?.trim().toLowerCase();
+  if (align == 'center' || align == 'right' || align == 'left') {
+    final existing = div.attributes['style'];
+    if (existing == null || !existing.contains('text-align')) {
+      div.attributes['style'] =
+          existing == null ? 'text-align:$align' : '$existing;text-align:$align';
+    }
+  }
+  if (moveChildren) {
+    for (final child in List<dom.Node>.from(source.nodes)) {
+      div.append(child);
+    }
+  }
+  return div;
+}
+
+/// Normalizes HTML email layout tables so nested desktop wrapper tables (like
+/// Google Security Alerts) wrap cleanly across mobile card width instead of
+/// squeezing text into tiny vertical columns.
+String normalizeEmailTables(String html) {
+  if (!html.toLowerCase().contains('<table')) return html;
+  final doc = html_parser.parseFragment(html);
+
+  // Strip fixed widths and cap huge horizontal padding on all table tags.
+  for (final el in doc.querySelectorAll(_tableTags.join(','))) {
+    _cleanTableElementAttributes(el);
+  }
+
+  // Remove empty spacer <td>/<th> cells in rows that also have real content.
+  for (final tr in doc.querySelectorAll('tr')) {
+    final cells = tr.children
+        .where((e) => e.localName == 'td' || e.localName == 'th')
+        .toList();
+    if (cells.length <= 1) continue;
+    final nonEmpty = cells.where((c) => !_isEmptySpacerCell(c)).toList();
+    if (nonEmpty.isEmpty) continue;
+    for (final cell in cells) {
+      if (_isEmptySpacerCell(cell)) {
+        cell.remove();
+      }
+    }
+  }
+
+  // Flatten layout tables bottom-up (single-column, role="presentation", or
+  // wrapper tables containing nested tables). Genuine multi-column data tables
+  // stay tables with sanitized widths and capped padding.
+  final tables = doc.querySelectorAll('table').reversed.toList();
+  for (final table in tables) {
+    if (table.parent == null) continue;
+    final role = (table.attributes['role'] ?? '').trim().toLowerCase();
+    final isPresentation = role == 'presentation' || role == 'none';
+    final hasNestedTable = table.querySelector('table') != null;
+
+    final rows = table.querySelectorAll('tr');
+    var maxCellsInRow = 0;
+    for (final tr in rows) {
+      final count = tr.children
+          .where((e) => e.localName == 'td' || e.localName == 'th')
+          .length;
+      if (count > maxCellsInRow) maxCellsInRow = count;
+    }
+
+    if (!isPresentation && !hasNestedTable && maxCellsInRow > 1) {
+      continue;
+    }
+
+    final wrapper = _cloneAsDiv(table, fullWidth: true, moveChildren: false);
+
+    for (final section in List<dom.Element>.from(table.children)) {
+      final tag = section.localName?.toLowerCase();
+      final rowElements = tag == 'tr'
+          ? [section]
+          : (tag == 'tbody' || tag == 'thead' || tag == 'tfoot')
+              ? section.children.where((e) => e.localName == 'tr').toList()
+              : <dom.Element>[];
+
+      if (rowElements.isEmpty) {
+        wrapper.append(section);
+        continue;
+      }
+
+      for (final tr in rowElements) {
+        final cells = tr.children
+            .where((e) => e.localName == 'td' || e.localName == 'th')
+            .toList();
+        if (cells.isEmpty) continue;
+        final rowDiv = _cloneAsDiv(tr, fullWidth: true, moveChildren: false);
+        for (final cell in cells) {
+          rowDiv.append(_cloneAsDiv(cell, fullWidth: true));
+        }
+        wrapper.append(rowDiv);
+      }
+    }
+
+    final parent = table.parent!;
+    final idx = parent.nodes.indexOf(table);
+    parent.nodes[idx] = wrapper;
+  }
+
+  return doc.outerHtml.trim();
+}
+
 /// Sanitizes an email HTML body for safe rendering inside `HtmlWidget`:
 /// - Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<style>`, etc.
 /// - Strips inline `on*` event handler attributes.
@@ -377,6 +597,8 @@ bool isDisplayableEmailImage(Map<Object, String> attributes) {
 /// - Removes `<img src>` elements with `cid:` or unsafe/empty sources.
 /// - Converts raw URLs (`https://`, `http://`, `www.`, `mailto:`) outside `<a>`
 ///   tags into clickable `<a href>` links.
+/// - Flattens nested/single-column layout tables and strips fixed widths /
+///   excessive horizontal padding so emails wrap across the full card width.
 String sanitizeEmailHtml(String rawHtml, {int maxLength = 250000}) {
   if (rawHtml.trim().isEmpty || rawHtml.length > maxLength) return '';
 
@@ -457,5 +679,5 @@ String sanitizeEmailHtml(String rawHtml, {int maxLength = 250000}) {
     sanitizeNode(child, insideAnchor: false);
   }
 
-  return root.innerHtml.trim();
+  return normalizeEmailTables(root.innerHtml.trim());
 }

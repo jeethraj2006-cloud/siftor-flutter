@@ -625,43 +625,11 @@ class _EmailCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (email.bodyHtml != null && email.bodyHtml!.isNotEmpty)
-                          _RichHtmlBody(
-                            html: email.bodyHtml!,
-                            isDarkMode: c.isDark,
-                            borderColor: c.border,
-                            onOpenLink: onOpenLink,
-                          )
-                        else
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (var i = 0; i < paragraphs.length; i++) ...[
-                                _LinkedParagraph(
-                                  text: paragraphs[i].text,
-                                  offset: paragraphs[i].offset,
-                                  htmlLinks: email.bodyLinks,
-                                  style: SiftorTypography.sans(
-                                    size: 14.5,
-                                    height: 1.66,
-                                    color: c.textBody,
-                                  ),
-                                  linkStyle: SiftorTypography.sans(
-                                    size: 14.5,
-                                    height: 1.66,
-                                    color: c.accentText,
-                                  ).copyWith(
-                                    decoration: TextDecoration.underline,
-                                    decorationColor:
-                                        c.accentText.withValues(alpha: 0.7),
-                                  ),
-                                  onOpenLink: onOpenLink,
-                                ),
-                                if (i < paragraphs.length - 1)
-                                  const SizedBox(height: 12),
-                              ],
-                            ],
-                          ),
+                        _EmailBodyContent(
+                          email: email,
+                          paragraphs: paragraphs,
+                          onOpenLink: onOpenLink,
+                        ),
                         if (email.attachments.isNotEmpty) ...[
                           const SizedBox(height: 18),
                           _AttachmentSection(
@@ -772,7 +740,124 @@ class _EmailCard extends StatelessWidget {
   }
 }
 
-class _RichHtmlBody extends StatelessWidget {
+class _EmailBodyContent extends StatefulWidget {
+  const _EmailBodyContent({
+    required this.email,
+    required this.paragraphs,
+    this.onOpenLink,
+  });
+
+  final ScoredEmail email;
+  final List<({int offset, String text})> paragraphs;
+  final Future<void> Function(Uri uri)? onOpenLink;
+
+  @override
+  State<_EmailBodyContent> createState() => _EmailBodyContentState();
+}
+
+class _EmailBodyContentState extends State<_EmailBodyContent> {
+  bool _showPlainText = false;
+
+  @override
+  void didUpdateWidget(covariant _EmailBodyContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.email.id != widget.email.id) {
+      _showPlainText = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    final hasHtml =
+        widget.email.bodyHtml != null && widget.email.bodyHtml!.isNotEmpty;
+    final canToggle = hasHtml && widget.paragraphs.isNotEmpty;
+
+    final plainView = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < widget.paragraphs.length; i++) ...[
+          _LinkedParagraph(
+            text: widget.paragraphs[i].text,
+            offset: widget.paragraphs[i].offset,
+            htmlLinks: widget.email.bodyLinks,
+            style: SiftorTypography.sans(
+              size: 14.5,
+              height: 1.66,
+              color: c.textBody,
+            ),
+            linkStyle: SiftorTypography.sans(
+              size: 14.5,
+              height: 1.66,
+              color: c.accentText,
+            ).copyWith(
+              decoration: TextDecoration.underline,
+              decorationColor: c.accentText.withValues(alpha: 0.7),
+            ),
+            onOpenLink: widget.onOpenLink,
+          ),
+          if (i < widget.paragraphs.length - 1) const SizedBox(height: 12),
+        ],
+      ],
+    );
+
+    if (!hasHtml) return plainView;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (canToggle)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Material(
+                color: c.surfaceAlt,
+                borderRadius: BorderRadius.circular(6),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _showPlainText = !_showPlainText);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: c.border, width: 1),
+                    ),
+                    child: Text(
+                      _showPlainText ? 'VIEW HTML' : 'VIEW TEXT',
+                      style: SiftorTypography.mono(
+                        size: 9.5,
+                        weight: FontWeight.w600,
+                        letterSpacing: 0.7,
+                        color: c.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_showPlainText)
+          plainView
+        else
+          _RichHtmlBody(
+            html: widget.email.bodyHtml!,
+            isDarkMode: c.isDark,
+            borderColor: c.border,
+            onOpenLink: widget.onOpenLink,
+          ),
+      ],
+    );
+  }
+}
+
+class _RichHtmlBody extends StatefulWidget {
   const _RichHtmlBody({
     required this.html,
     required this.isDarkMode,
@@ -786,9 +871,30 @@ class _RichHtmlBody extends StatelessWidget {
   final Future<void> Function(Uri uri)? onOpenLink;
 
   @override
+  State<_RichHtmlBody> createState() => _RichHtmlBodyState();
+}
+
+class _RichHtmlBodyState extends State<_RichHtmlBody> {
+  late String _normalizedHtml;
+
+  @override
+  void initState() {
+    super.initState();
+    _normalizedHtml = normalizeEmailTables(widget.html);
+  }
+
+  @override
+  void didUpdateWidget(covariant _RichHtmlBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.html != widget.html) {
+      _normalizedHtml = normalizeEmailTables(widget.html);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final content = HtmlWidget(
-      html,
+      _normalizedHtml,
       textStyle: SiftorTypography.sans(
         size: 14,
         height: 1.55,
@@ -808,6 +914,7 @@ class _RichHtmlBody extends StatelessWidget {
             };
           case 'table':
             return const {
+              'width': '100%',
               'max-width': '100%',
             };
           default:
@@ -823,11 +930,11 @@ class _RichHtmlBody extends StatelessWidget {
       onTapUrl: (rawUrl) async {
         final uri = normalizeLaunchableUrl(rawUrl);
         if (uri == null) return false;
-        return launchExternalUri(context, uri, onOpenLink: onOpenLink);
+        return launchExternalUri(context, uri, onOpenLink: widget.onOpenLink);
       },
     );
 
-    if (!isDarkMode) return content;
+    if (!widget.isDarkMode) return content;
 
     // Many HTML newsletters hardcode dark text or dark transparent-background
     // logos assuming a light sheet. Wrap them in Warm Paper inside Espresso Dark.
@@ -837,7 +944,7 @@ class _RichHtmlBody extends StatelessWidget {
       decoration: BoxDecoration(
         color: SiftorColors.paperOffWhite,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: borderColor, width: 1),
+        border: Border.all(color: widget.borderColor, width: 1),
       ),
       child: content,
     );
