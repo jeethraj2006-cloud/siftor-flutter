@@ -117,6 +117,46 @@ Future<void> sendReply(WidgetTester tester) async {
   await settle(tester);
 }
 
+class _TwoMessageFakeGmail extends FakeGmail {
+  @override
+  Future<({String email, List<EmailItem> messages})> fetchInbox({
+    int maxResults = 25,
+  }) async =>
+      (
+        email: 'me@example.com',
+        messages: [
+          GmailService.mapMessageToEmailItem(
+            message(subject: 'First message')..internalDate = '2000',
+          ),
+          GmailService.mapMessageToEmailItem(
+            gmail.Message(
+              id: 'm2',
+              threadId: 't2',
+              internalDate: '1000',
+              labelIds: ['INBOX', 'CATEGORY_PERSONAL'],
+              snippet: 'Second body',
+              payload: gmail.MessagePart(
+                headers: [
+                  gmail.MessagePartHeader(
+                    name: 'Authentication-Results',
+                    value: 'mx.google.com; dmarc=pass (p=NONE) header.from=example.com',
+                  ),
+                  gmail.MessagePartHeader(
+                    name: 'From',
+                    value: 'Pat <pat@example.com>',
+                  ),
+                  gmail.MessagePartHeader(
+                    name: 'Subject',
+                    value: 'Second message',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+}
+
 void main() {
   group('signature', () {
     final item = kDemoMockEmails[1];
@@ -221,6 +261,24 @@ void main() {
       expect(service.sends, 1);
       expect(find.textContaining('Still in your Gmail inbox'), findsOneWidget);
       expect(find.byIcon(Icons.reply_rounded), findsNothing);
+      await tester.pump(const Duration(seconds: 6));
+    });
+
+    testWidgets('a sent Gmail reply cannot be undone back onto the stack',
+        (tester) async {
+      final service = _TwoMessageFakeGmail();
+      await openGmail(tester, service);
+      expect(find.text('First message'), findsOneWidget);
+      await sendReply(tester);
+      await tester.tap(find.text('SEND REPLY').last);
+      await settle(tester);
+      expect(service.sends, 1);
+      expect(find.text('UNDO'), findsNothing);
+      expect(find.text('Second message'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.undo_rounded));
+      await settle(tester);
+      expect(find.text('Second message'), findsOneWidget);
+      expect(find.text('First message'), findsNothing);
       await tester.pump(const Duration(seconds: 6));
     });
 

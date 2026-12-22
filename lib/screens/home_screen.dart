@@ -763,17 +763,18 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         email,
         ..._archivedEmails.where((e) => e.id != email.id),
       ];
-      _history = [
-        HistoryBatch(
-          id: '${DateTime.now().microsecondsSinceEpoch}',
-          emails: [email],
-          action: TriageAction.replied,
-          timestamp: DateTime.now().millisecondsSinceEpoch,
-          replyPreview: draft,
-          syncedToGmail: archivedInGmail,
-        ),
-        ..._history,
-      ];
+      if (!isLive) {
+        _history = [
+          HistoryBatch(
+            id: '${DateTime.now().microsecondsSinceEpoch}',
+            emails: [email],
+            action: TriageAction.replied,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+            replyPreview: draft,
+          ),
+          ..._history,
+        ];
+      }
     });
     _persistDemoStateIfNeeded();
 
