@@ -49,7 +49,7 @@ class FakeGmail extends GmailService {
   @override
   Future<({String email, List<EmailItem> messages, String? nextPageToken})>
       fetchInbox({
-    int maxResults = 100,
+    int maxResults = 50,
     String? pageToken,
   }) async =>
       (
@@ -126,7 +126,7 @@ class _TwoMessageFakeGmail extends FakeGmail {
   @override
   Future<({String email, List<EmailItem> messages, String? nextPageToken})>
       fetchInbox({
-    int maxResults = 100,
+    int maxResults = 50,
     String? pageToken,
   }) async =>
       (

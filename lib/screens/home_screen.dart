@@ -71,8 +71,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   String _listSearchQuery = '';
 
   static const int _initialPageSize = 18;
-  static const int _gmailPageSize = 100;
-  static const int _prefetchThreshold = 15;
+  static const int _gmailPageSize = 50;
+  static const int _prefetchThreshold = 20;
 
   DataSourceMode _sourceMode = DataSourceMode.demo;
   String? _gmailEmail;
@@ -503,9 +503,15 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     if (!_hasMoreGmail || _isLoadingMore || _isLoadingGmail) return;
     final isRecheck = token == null;
     final gen = _gmailFetchGen;
-    setState(() => _isLoadingMore = true);
+    _isLoadingMore = true;
+    // Only rebuild while the loading indicator is actually visible on screen,
+    // so silent background prefetches never disturb an active swipe gesture.
+    if (_viewMode == ViewMode.list || _activeEmails.isEmpty) {
+      setState(() {});
+    }
 
     var shouldChainNext = false;
+    var hadTransientError = false;
     try {
       final resp = await _gmailService.fetchInbox(
         maxResults: _gmailPageSize,
@@ -531,18 +537,30 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       final nextToken =
           resp.nextPageToken == token ? null : resp.nextPageToken;
 
-      setState(() {
-        // A second look at the first page ends when it finds nothing new.
-        _recheckFirstPage = !isRecheck || sortedNew.isNotEmpty;
-        _nextPageToken = _recheckFirstPage ? nextToken : null;
-        if (sortedNew.isNotEmpty) {
-          // Append sorted batch behind existing cards so the current card,
-          // peek order, scroll position, and swipe state never reset.
-          _activeEmails = [..._activeEmails, ...sortedNew];
-        }
-      });
+      final prevHasMore = _hasMoreGmail;
+      // A second look at the first page ends when it finds nothing new.
+      _recheckFirstPage = !isRecheck || sortedNew.isNotEmpty;
+      _nextPageToken = _recheckFirstPage ? nextToken : null;
 
-      if (sortedNew.isEmpty && _activeEmails.isEmpty && _hasMoreGmail) {
+      if (sortedNew.isNotEmpty ||
+          _activeEmails.isEmpty ||
+          prevHasMore != _hasMoreGmail ||
+          _viewMode == ViewMode.list) {
+        setState(() {
+          if (sortedNew.isNotEmpty) {
+            // Append sorted batch behind existing cards so the current card,
+            // peek order, scroll position, and swipe state never reset.
+            _activeEmails = [..._activeEmails, ...sortedNew];
+          }
+        });
+      }
+
+      // Re-check immediately after append if more pages remain and the user
+      // swiped rapidly while this batch was in flight. Save the final page-1
+      // recheck (_nextPageToken == null) until the stack is actually empty.
+      if ((_nextPageToken != null &&
+              _activeEmails.length <= _prefetchThreshold) ||
+          (sortedNew.isEmpty && _activeEmails.isEmpty && _hasMoreGmail)) {
         shouldChainNext = true;
       }
     } on GmailAuthException catch (err) {
@@ -553,20 +571,33 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           _recheckFirstPage = false;
         });
         _showToast(err.message, ToastTone.unsub);
-      } else if (_activeEmails.isEmpty) {
-        // The user waits for this batch. A background load fails silently.
-        _showToast(err.message, ToastTone.unsub);
+      } else {
+        hadTransientError = true;
+        if (_activeEmails.isEmpty) {
+          // The user waits for this batch. A background load fails silently.
+          _showToast(err.message, ToastTone.unsub);
+        }
       }
     } catch (_) {
       // Leave _nextPageToken intact so a subsequent swipe or scroll retries cleanly.
+      hadTransientError = true;
     } finally {
       if (mounted && gen == _gmailFetchGen) {
-        setState(() => _isLoadingMore = false);
+        final shouldRebuild = _viewMode == ViewMode.list ||
+            _activeEmails.isEmpty ||
+            !_hasMoreGmail;
+        _isLoadingMore = false;
+        if (shouldRebuild) {
+          setState(() {});
+        }
       }
     }
 
-    if (shouldChainNext && mounted && gen == _gmailFetchGen) {
-      _maybeLoadMoreGmail(force: true);
+    if (shouldChainNext &&
+        !hadTransientError &&
+        mounted &&
+        gen == _gmailFetchGen) {
+      _maybeLoadMoreGmail();
     }
   }
 
@@ -1362,32 +1393,13 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
-                              children: [
-                                Text(
-                                  'Siftor',
-                                  style: SiftorTypography.serif(
-                                    size: 27,
-                                    height: 1.0,
-                                    color: c.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(width: 9),
-                                Text(
-                                  _isLoadingGmail
-                                      ? '...'
-                                      : '${_activeEmails.length} LEFT',
-                                  style: SiftorTypography.mono(
-                                    size: 10.5,
-                                    weight: FontWeight.w500,
-                                    letterSpacing: 0.85,
-                                    color: c.textMuted,
-                                    tabular: true,
-                                  ),
-                                ),
-                              ],
+                            Text(
+                              'Siftor',
+                              style: SiftorTypography.serif(
+                                size: 27,
+                                height: 1.0,
+                                color: c.textPrimary,
+                              ),
                             ),
                             Row(
                               children: [
@@ -1617,7 +1629,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                             vertical: 11,
                                                           ),
                                                           child: Text(
-                                                            'LOAD NEXT 100',
+                                                            'LOAD NEXT $_gmailPageSize',
                                                             style:
                                                                 SiftorTypography
                                                                     .mono(

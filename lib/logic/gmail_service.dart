@@ -226,7 +226,7 @@ class GmailService {
 
   Future<({String email, List<EmailItem> messages, String? nextPageToken})>
       fetchInbox({
-    int maxResults = 100,
+    int maxResults = 50,
     String? pageToken,
   }) async {
     if (pageToken == null) {
@@ -277,12 +277,20 @@ class GmailService {
 
       final fetchedMessages =
           await runInSmallBatches(ids, (id) => _getMessage(api, id));
-      final items = fetchedMessages
-          .whereType<gmail.Message>()
-          .map(mapMessageToEmailItem)
+      final rawMessages = fetchedMessages.whereType<gmail.Message>().toList();
+      final items = <EmailItem>[];
+      // Parse MIME/HTML in small slices so heavy newsletters never drop frames
+      // while the user is actively swiping.
+      for (var i = 0; i < rawMessages.length; i += 6) {
+        if (i > 0) await Future<void>.delayed(Duration.zero);
+        final end =
+            (i + 6 < rawMessages.length) ? i + 6 : rawMessages.length;
+        for (var j = i; j < end; j++) {
+          final mapped = mapMessageToEmailItem(rawMessages[j]);
           // The Gmail search index can be some seconds behind the labels.
-          .where((item) => item.isUnread)
-          .toList();
+          if (mapped.isUnread) items.add(mapped);
+        }
+      }
       final uncachedCandidates = items
           .where(_canBeKnownContact)
           .map((e) => e.senderEmail.toLowerCase())

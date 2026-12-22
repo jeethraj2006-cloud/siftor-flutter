@@ -56,7 +56,7 @@ class _PaginatedFakeGmail extends GmailService {
   @override
   Future<({String email, List<EmailItem> messages, String? nextPageToken})>
       fetchInbox({
-    int maxResults = 100,
+    int maxResults = 50,
     String? pageToken,
   }) async {
     calls.add((maxResults: maxResults, pageToken: pageToken));
@@ -114,7 +114,7 @@ Future<void> _openGmail(
 
 void main() {
   testWidgets(
-      'requests 100 emails, prefetches nextPageToken at <=15 left, keeps top card, and deduplicates IDs',
+      'requests 50-email background batches, prefetches at <=20 left, hides LEFT counter, keeps top card, and deduplicates IDs',
       (tester) async {
     final page2Completer = Completer<
         ({String email, List<EmailItem> messages, String? nextPageToken})>();
@@ -141,23 +141,26 @@ void main() {
 
     await _openGmail(tester, service);
 
-    // First call requests fast initial batch of 18, no premature page-2 fetch while 16 remain.
-    expect(service.calls, [(maxResults: 18, pageToken: null)]);
-    expect(find.text('Page1 Msg 1'), findsOneWidget);
+    // Header must not display any XX LEFT countdown.
+    expect(find.textContaining(RegExp(r'^\d+ LEFT$')), findsNothing);
 
-    // Archive 1 card -> 15 remain -> triggers automatic background prefetch for page-2 (100 batch).
-    await tester.tap(find.byIcon(Icons.check_rounded).last);
-    await _settle(tester);
+    // 16 <= 20 immediately prefetches page-2 with batch size 50 while showing card 1.
     expect(service.calls, [
       (maxResults: 18, pageToken: null),
-      (maxResults: 100, pageToken: 'page-2'),
+      (maxResults: 50, pageToken: 'page-2'),
     ]);
+    expect(find.text('Page1 Msg 1'), findsOneWidget);
+
+    // Archive 1 card rapidly while page-2 is still in flight -> does not duplicate fetch.
+    await tester.tap(find.byIcon(Icons.check_rounded).last);
+    await _settle(tester);
+    expect(service.calls.length, 2);
     expect(find.text('Page1 Msg 2'), findsOneWidget);
 
     // Complete page-2 with a duplicate of m2 and a Tier-1 known-contact email.
     page2Completer.complete((
       email: 'me@example.com',
-      nextPageToken: null,
+      nextPageToken: 'page-3',
       messages: [
         _fakeEmail('gmail-m2', subject: 'Page1 Msg 2 DUP', receivedAt: 9998),
         _fakeEmail(
@@ -169,6 +172,9 @@ void main() {
       ],
     ));
     await _settle(tester);
+
+    // Remaining cards are still <= 20, so page-3 chains automatically after page-2!
+    expect(service.calls.last, (maxResults: 50, pageToken: 'page-3'));
 
     // Top card stays Page1 Msg 2 (does NOT jump Page2 Priority Msg over it).
     expect(find.text('Page1 Msg 2'), findsOneWidget);
@@ -272,7 +278,7 @@ void main() {
   });
 
   testWidgets(
-      'two-stage load renders first 18 immediately and fills remaining 100 in background',
+      'two-stage load renders first 18 immediately and fills remaining 50 in background',
       (tester) async {
     final page2Completer = Completer<
         ({String email, List<EmailItem> messages, String? nextPageToken})>();
@@ -302,7 +308,7 @@ void main() {
     // Stage 1 returned full 18 -> deck is immediately interactive while Stage 2 runs silently.
     expect(service.calls, [
       (maxResults: 18, pageToken: null),
-      (maxResults: 100, pageToken: 'page-2'),
+      (maxResults: 50, pageToken: 'page-2'),
     ]);
     expect(find.text('Stage1 Msg 1'), findsOneWidget);
 

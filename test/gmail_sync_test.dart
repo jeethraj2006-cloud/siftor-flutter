@@ -82,7 +82,7 @@ class _FakeGmail extends GmailService {
 
   @override
   Future<({String email, List<EmailItem> messages, String? nextPageToken})>
-      fetchInbox({int maxResults = 100, String? pageToken}) async {
+      fetchInbox({int maxResults = 50, String? pageToken}) async {
     fetched.add(pageToken);
     final page = pages[pageToken];
     return (
@@ -427,7 +427,9 @@ void main() {
     service.silentSignIn!.complete('me@example.com');
     await _settle(tester);
     expect(find.text('Subject 1'), findsNothing);
-    expect(find.text('12 LEFT'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^\d+ LEFT$')), findsNothing);
+    await _openList(tester);
+    expect(_listed(tester).length, 12);
     await _endToast(tester);
   });
 
@@ -443,7 +445,7 @@ void main() {
     service.inbox = [_email(0), _email(1), _email(2)];
     await tester.tap(find.text('REFRESH GMAIL INBOX'));
     await _settle(tester);
-    expect(find.text('1 LEFT'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^\d+ LEFT$')), findsNothing);
     expect(find.text('Subject 0'), findsOneWidget);
     await _later(tester);
     await _endToast(tester);
@@ -508,7 +510,8 @@ void main() {
     expect(service.events, ['send:p1@x.com', 'archive:m1']);
     await _undo(tester);
     expect(find.text('Subject 1'), findsNothing);
-    expect(find.text('1 LEFT'), findsOneWidget);
+    expect(find.text('Subject 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^\d+ LEFT$')), findsNothing);
     await _endToast(tester);
   });
 
