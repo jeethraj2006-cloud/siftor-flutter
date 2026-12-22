@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/email_models.dart';
+import 'demo_banner_uri.dart';
 
 int _ts(String iso) => DateTime.parse(iso).millisecondsSinceEpoch;
 
@@ -61,6 +62,44 @@ final List<EmailItem> kDemoMockEmails = [
         'Use the verification code (OTP) below to finish signing in on your Android device:\n\n'
         '482 917\n\n'
         "This code expires in 10 minutes. If you didn't request this sign-in, you can safely ignore this message or lock your active sessions from account security settings.",
+    bodyHtml: '''
+<table role="presentation" border="0" cellspacing="0" cellpadding="0" width="100%" style="padding-bottom:16px;max-width:516px;min-width:220px">
+  <tbody>
+    <tr>
+      <td width="8" style="width:8px"></td>
+      <td>
+        <table role="presentation" border="0" cellspacing="0" cellpadding="0" width="100%" style="border:1px solid #DADCE0;border-radius:8px;background-color:#FFFFFF">
+          <tbody>
+            <tr>
+              <td style="padding:28px 36px 16px 36px;text-align:center">
+                <div style="font-size:11px;font-weight:600;letter-spacing:1.2px;color:#9E3424;margin-bottom:8px">SECURITY ALERT</div>
+                <h2 style="margin:0;font-size:20px;line-height:1.3;color:#181715">New sign-in on Android</h2>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:8px 32px 24px 32px;font-size:14px;line-height:1.6;color:#35322C">
+                <p style="margin:0 0 12px 0">We noticed a new sign-in to your Signal Vault account on an Android device. Enter the one-time verification code (OTP) below to finish:</p>
+                <div style="text-align:center;margin:16px 0;padding:14px 24px;border-radius:8px;background-color:#F3F0E8;border:1px solid #DCD7CB;font-size:26px;font-weight:700;letter-spacing:5px;color:#181715">482 917</div>
+                <p style="margin:0 0 16px 0">This code expires in 10 minutes. If you didn&#39;t request this sign-in, review your active sessions right away.</p>
+                <table role="presentation" border="0" cellspacing="0" cellpadding="0" width="100%">
+                  <tbody>
+                    <tr>
+                      <td align="center" style="padding:8px 28px">
+                        <a href="https://signalvault.example/security/activity" style="color:#C84C21;font-weight:600;text-decoration:underline">Check security activity</a>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+      <td width="8" style="width:8px">&nbsp;</td>
+    </tr>
+  </tbody>
+</table>
+''',
     isKnownContact: false,
     hasRepliedBefore: false,
     hasUnsubscribeHeader: false,
@@ -85,6 +124,19 @@ final List<EmailItem> kDemoMockEmails = [
         'Happy reading,\n'
         'The Weekend Compiler Team\n\n'
         'Manage preferences or unsubscribe in one click.',
+    bodyHtml: '''
+<p style="margin:0 0 14px 0"><img src="$kWeekendCompilerBannerUri" alt="Weekend Compiler Issue #184" width="600" style="max-width:100%;height:auto;border-radius:6px"></p>
+<h2 style="margin:0 0 8px 0;font-size:19px;line-height:1.25;color:#181715">Local-first apps &amp; calm software</h2>
+<p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#35322C">Good morning! Here are three reads worth saving for a quiet coffee this weekend:</p>
+<h3 style="margin:14px 0 6px 0;font-size:14px;color:#181715">In this week&#39;s issue</h3>
+<ul style="margin:0 0 14px 0;padding-left:20px;font-size:14px;line-height:1.6;color:#35322C">
+  <li><strong>Device-first storage:</strong> Why more indie apps are ditching central cloud sync. <a href="https://weekendcompiler.news/issue-184/local-first">Read essay</a></li>
+  <li><strong>Thumb-friendly motion:</strong> A practical guide to spring physics curves that feel natural. <a href="https://weekendcompiler.news/issue-184/springs">Explore demos</a></li>
+  <li><strong>Compact typefaces:</strong> Three open-source fonts tuned for dark-mode phone screens. <a href="https://weekendcompiler.news/issue-184/fonts">Browse fonts</a></li>
+</ul>
+<p style="margin:0 0 12px 0;font-size:14px;line-height:1.55;color:#35322C">Happy reading,<br><strong>The Weekend Compiler Team</strong></p>
+<p style="margin:12px 0 0 0;font-size:12px;color:#6B6860"><a href="https://weekendcompiler.news/preferences">Manage preferences</a> · <a href="https://weekendcompiler.news/unsubscribe">Unsubscribe</a></p>
+''',
     isKnownContact: false,
     hasRepliedBefore: false,
     hasUnsubscribeHeader: true,
