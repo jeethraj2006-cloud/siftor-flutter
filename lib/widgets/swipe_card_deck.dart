@@ -31,6 +31,8 @@ class SwipeCardDeck extends StatefulWidget {
     this.onOpenLink,
     this.onToggleStar,
     this.onTrash,
+    this.onOpenAttachment,
+    this.loadingAttachmentIds = const {},
   });
 
   final List<ScoredEmail> cards;
@@ -40,6 +42,9 @@ class SwipeCardDeck extends StatefulWidget {
   final Future<void> Function(Uri uri)? onOpenLink;
   final ValueChanged<ScoredEmail>? onToggleStar;
   final ValueChanged<ScoredEmail>? onTrash;
+  final Future<void> Function(ScoredEmail email, EmailAttachment attachment)?
+      onOpenAttachment;
+  final Set<String> loadingAttachmentIds;
 
   @override
   State<SwipeCardDeck> createState() => _SwipeCardDeckState();
@@ -293,6 +298,11 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
           onTrash: isTop && widget.onTrash != null
               ? () => widget.onTrash!(email)
               : null,
+          onOpenAttachment: isTop && widget.onOpenAttachment != null
+              ? (attachment) => widget.onOpenAttachment!(email, attachment)
+              : null,
+          loadingAttachmentIds:
+              isTop ? widget.loadingAttachmentIds : const {},
           onHeaderVerticalDragStart: isTop
               ? (_) {
                   if (_exitDirection != null) return;
@@ -365,6 +375,8 @@ class _EmailCard extends StatelessWidget {
     this.onOpenLink,
     this.onToggleStar,
     this.onTrash,
+    this.onOpenAttachment,
+    this.loadingAttachmentIds = const {},
     this.onHeaderVerticalDragStart,
     this.onHeaderVerticalDragUpdate,
     this.onHeaderVerticalDragEnd,
@@ -380,6 +392,8 @@ class _EmailCard extends StatelessWidget {
   final Future<void> Function(Uri uri)? onOpenLink;
   final VoidCallback? onToggleStar;
   final VoidCallback? onTrash;
+  final Future<void> Function(EmailAttachment attachment)? onOpenAttachment;
+  final Set<String> loadingAttachmentIds;
   final GestureDragStartCallback? onHeaderVerticalDragStart;
   final GestureDragUpdateCallback? onHeaderVerticalDragUpdate;
   final GestureDragEndCallback? onHeaderVerticalDragEnd;
@@ -588,14 +602,18 @@ class _EmailCard extends StatelessWidget {
                       parent: AlwaysScrollableScrollPhysics(),
                     ),
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-                    child: email.bodyHtml != null && email.bodyHtml!.isNotEmpty
-                        ? _RichHtmlBody(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (email.bodyHtml != null && email.bodyHtml!.isNotEmpty)
+                          _RichHtmlBody(
                             html: email.bodyHtml!,
                             isDarkMode: c.isDark,
                             borderColor: c.border,
                             onOpenLink: onOpenLink,
                           )
-                        : Column(
+                        else
+                          Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               for (var i = 0; i < paragraphs.length; i++) ...[
@@ -624,6 +642,16 @@ class _EmailCard extends StatelessWidget {
                               ],
                             ],
                           ),
+                        if (email.attachments.isNotEmpty) ...[
+                          const SizedBox(height: 18),
+                          _AttachmentSection(
+                            attachments: email.attachments,
+                            loadingIds: loadingAttachmentIds,
+                            onOpen: onOpenAttachment,
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
 
@@ -928,6 +956,166 @@ class _LinkedParagraphState extends State<_LinkedParagraph> {
                   )
                 : TextSpan(text: seg.text),
         ],
+      ),
+    );
+  }
+}
+
+class _AttachmentSection extends StatelessWidget {
+  const _AttachmentSection({
+    required this.attachments,
+    required this.loadingIds,
+    this.onOpen,
+  });
+
+  final List<EmailAttachment> attachments;
+  final Set<String> loadingIds;
+  final Future<void> Function(EmailAttachment attachment)? onOpen;
+
+  static IconData _iconForMime(String mimeType, String filename) {
+    final lowerMime = mimeType.toLowerCase();
+    final lowerName = filename.toLowerCase();
+    if (lowerMime == 'application/pdf' || lowerName.endsWith('.pdf')) {
+      return Icons.picture_as_pdf_rounded;
+    }
+    if (lowerMime.startsWith('image/')) {
+      return Icons.image_outlined;
+    }
+    if (lowerMime.contains('spreadsheet') ||
+        lowerMime.contains('csv') ||
+        lowerName.endsWith('.xlsx') ||
+        lowerName.endsWith('.csv')) {
+      return Icons.table_chart_outlined;
+    }
+    if (lowerMime.startsWith('text/') ||
+        lowerMime.contains('document') ||
+        lowerName.endsWith('.doc') ||
+        lowerName.endsWith('.docx')) {
+      return Icons.description_outlined;
+    }
+    return Icons.attach_file_rounded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return Container(
+      padding: const EdgeInsets.only(top: 14),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.border, width: 1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'ATTACHMENTS · ${attachments.length}',
+            style: SiftorTypography.mono(
+              size: 10,
+              weight: FontWeight.w600,
+              letterSpacing: 0.85,
+              color: c.textMuted,
+              tabular: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final att in attachments)
+                _AttachmentChip(
+                  attachment: att,
+                  icon: _iconForMime(att.mimeType, att.filename),
+                  isLoading: loadingIds.contains(att.attachmentId),
+                  onTap: onOpen == null || loadingIds.contains(att.attachmentId)
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          onOpen!(att);
+                        },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AttachmentChip extends StatelessWidget {
+  const _AttachmentChip({
+    required this.attachment,
+    required this.icon,
+    required this.isLoading,
+    this.onTap,
+  });
+
+  final EmailAttachment attachment;
+  final IconData icon;
+  final bool isLoading;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 260),
+      child: Material(
+        color: c.surfaceAlt,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: c.border, width: 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isLoading)
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: c.accent,
+                    ),
+                  )
+                else
+                  Icon(icon, size: 16, color: c.accentText),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    attachment.filename,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SiftorTypography.sans(
+                      size: 12.5,
+                      weight: FontWeight.w500,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                ),
+                if (attachment.size > 0) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    attachment.formattedSize,
+                    style: SiftorTypography.mono(
+                      size: 10,
+                      weight: FontWeight.w500,
+                      letterSpacing: 0.4,
+                      color: c.textMuted,
+                      tabular: true,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

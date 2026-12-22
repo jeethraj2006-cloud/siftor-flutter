@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
@@ -430,6 +431,94 @@ class GmailService {
     });
   }
 
+  /// Fetches and base64url-decodes a single Gmail attachment's raw bytes.
+  Future<Uint8List> fetchAttachmentBytes(
+    String messageId,
+    String attachmentId,
+  ) async {
+    return _withApi((api) async {
+      final resp = await api.users.messages.attachments.get(
+        'me',
+        messageId,
+        attachmentId,
+      );
+      final data = resp.data;
+      if (data == null || data.isEmpty) {
+        throw const GmailAuthException('Attachment data is empty.');
+      }
+      final normalized = data.replaceAll('-', '+').replaceAll('_', '/');
+      final padLen = (4 - (normalized.length % 4)) % 4;
+      final padded = normalized + ('=' * padLen);
+      return base64.decode(padded);
+    });
+  }
+
+  /// Recursively inspects Gmail MIME parts to extract downloadable attachments
+  /// and inline (`cid:`) images backed by an `attachmentId`.
+  @visibleForTesting
+  static List<EmailAttachment> extractAttachments(gmail.MessagePart? root) {
+    if (root == null) return const [];
+    final attachments = <EmailAttachment>[];
+
+    void walk(gmail.MessagePart part) {
+      final mime = (part.mimeType ?? '').toLowerCase();
+      final attachmentId = part.body?.attachmentId;
+      final rawFilename = (part.filename ?? '').trim();
+      final headers = part.headers;
+      final rawContentId = _header(headers, 'Content-ID').trim();
+      final contentId = rawContentId.isEmpty
+          ? null
+          : rawContentId.replaceAll(RegExp(r'^<|>$'), '').trim();
+      final disposition = _header(headers, 'Content-Disposition').toLowerCase();
+
+      final isMultipart = mime.startsWith('multipart/');
+      final isBodyText = mime == 'text/plain' || mime == 'text/html';
+      final isRealAttachment = attachmentId != null &&
+          attachmentId.isNotEmpty &&
+          !isMultipart &&
+          (rawFilename.isNotEmpty || contentId != null || !isBodyText);
+
+      if (isRealAttachment) {
+        final effectiveMime =
+            mime.isNotEmpty ? mime : 'application/octet-stream';
+        final fallbackExt = switch (effectiveMime) {
+          'image/png' => 'png',
+          'image/jpeg' => 'jpg',
+          'image/gif' => 'gif',
+          'image/webp' => 'webp',
+          'application/pdf' => 'pdf',
+          _ => 'bin',
+        };
+        final isInline = disposition.startsWith('inline') ||
+            (contentId != null && rawFilename.isEmpty);
+        final filename = rawFilename.isNotEmpty
+            ? rawFilename
+            : '${isInline ? 'inline' : 'attachment'}-${attachments.length + 1}.$fallbackExt';
+
+        attachments.add(
+          EmailAttachment(
+            filename: filename,
+            mimeType: effectiveMime,
+            size: part.body?.size ?? 0,
+            attachmentId: attachmentId,
+            contentId: contentId,
+            isInline: isInline,
+          ),
+        );
+      }
+
+      final children = part.parts;
+      if (children != null) {
+        for (final child in children) {
+          walk(child);
+        }
+      }
+    }
+
+    walk(root);
+    return attachments;
+  }
+
   Future<void> sendReply({
     required String to,
     required String subject,
@@ -677,6 +766,7 @@ class GmailService {
       body: body,
       bodyHtml: bodyHtml,
       bodyLinks: bodyLinks,
+      attachments: extractAttachments(msg.payload),
       isKnownContact: false,
       hasRepliedBefore: hasRepliedBefore,
       isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),

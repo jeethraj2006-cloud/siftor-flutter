@@ -43,6 +43,8 @@ dependencies:
   url_launcher: ^6.3.3
   html: ^0.15.8
   flutter_widget_from_html_core: ^0.18.0
+  path_provider: ^2.1.7
+  open_filex: ^5.0.0
 
 dev_dependencies:
   flutter_test:

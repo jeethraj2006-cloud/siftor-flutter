@@ -48,6 +48,31 @@ class EmailBodyLink {
   final String url;
 }
 
+class EmailAttachment {
+  const EmailAttachment({
+    required this.filename,
+    required this.mimeType,
+    required this.size,
+    required this.attachmentId,
+    this.contentId,
+    this.isInline = false,
+  });
+
+  final String filename;
+  final String mimeType;
+  final int size;
+  final String attachmentId;
+  final String? contentId;
+  final bool isInline;
+
+  /// Human-readable file size (e.g., `842 B`, `42 KB`, `1.4 MB`).
+  String get formattedSize {
+    if (size < 1024) return '$size B';
+    if (size < 1024 * 1024) return '${(size / 1024).round()} KB';
+    return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
 class EmailItem {
   const EmailItem({
     required this.id,
@@ -61,6 +86,7 @@ class EmailItem {
     required this.body,
     this.bodyHtml,
     this.bodyLinks = const [],
+    this.attachments = const [],
     required this.isKnownContact,
     required this.hasRepliedBefore,
     required this.hasUnsubscribeHeader,
@@ -86,6 +112,7 @@ class EmailItem {
   final String body;
   final String? bodyHtml;
   final List<EmailBodyLink> bodyLinks;
+  final List<EmailAttachment> attachments;
   final bool isKnownContact;
   final bool hasRepliedBefore;
   final bool hasUnsubscribeHeader;
@@ -114,6 +141,7 @@ class EmailItem {
         body: body,
         bodyHtml: bodyHtml,
         bodyLinks: bodyLinks,
+        attachments: attachments,
         isKnownContact: isKnownContact,
         hasRepliedBefore: hasRepliedBefore,
         hasUnsubscribeHeader: hasUnsubscribeHeader,
@@ -167,6 +195,7 @@ class ScoredEmail {
   String get body => item.body;
   String? get bodyHtml => item.bodyHtml;
   List<EmailBodyLink> get bodyLinks => item.bodyLinks;
+  List<EmailAttachment> get attachments => item.attachments;
   bool get isStarred => item.isStarred;
   String get suggestedVoiceNote => item.suggestedVoiceNote;
   DataSourceMode get source => item.source;

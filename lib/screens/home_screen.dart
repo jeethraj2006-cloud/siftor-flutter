@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/mock_emails.dart';
+import '../logic/attachment_opener.dart';
 import '../logic/email_priority_scorer.dart';
 import '../logic/gmail_service.dart';
 import '../models/email_models.dart';
@@ -52,6 +53,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   late final GmailService _gmailService =
       widget.gmailService ?? GmailService();
   final Set<String> _sendingReplyIds = <String>{};
+  final Set<String> _loadingAttachmentIds = <String>{};
   late final List<ScoredEmail> _freshDemo;
   late final Map<String, ScoredEmail> _demoById;
 
@@ -946,6 +948,48 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _showToast('Moved to Stack · ${email.senderName}', ToastTone.neutral);
   }
 
+  Future<void> _handleOpenAttachment(
+    ScoredEmail email,
+    EmailAttachment attachment,
+  ) async {
+    if (_loadingAttachmentIds.contains(attachment.attachmentId)) return;
+    if (email.source == DataSourceMode.demo) {
+      _showToast(
+        'Demo attachment · Connect Gmail to open real files',
+        ToastTone.neutral,
+      );
+      return;
+    }
+    if (email.gmailId == null) {
+      _showToast('Attachment unavailable', ToastTone.unsub);
+      return;
+    }
+
+    setState(() => _loadingAttachmentIds.add(attachment.attachmentId));
+    try {
+      final bytes = await _gmailService.fetchAttachmentBytes(
+        email.gmailId!,
+        attachment.attachmentId,
+      );
+      final error = await saveAndOpenAttachment(
+        filename: attachment.filename,
+        mimeType: attachment.mimeType,
+        bytes: bytes,
+      );
+      if (error != null && mounted) {
+        _showToast(error, ToastTone.unsub);
+      }
+    } catch (err) {
+      if (mounted) {
+        _showToast('Could not open ${attachment.filename}: $err', ToastTone.unsub);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loadingAttachmentIds.remove(attachment.attachmentId));
+      }
+    }
+  }
+
   Future<void> _handleToggleStar(ScoredEmail email) async {
     final nextStarred = !email.isStarred;
     void applyStar(bool starred) {
@@ -1403,6 +1447,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                           _triggerButtonSwipe(
                                                         TriageAction.trash,
                                                       ),
+                                                      onOpenAttachment:
+                                                          _handleOpenAttachment,
+                                                      loadingAttachmentIds:
+                                                          _loadingAttachmentIds,
                                                       onSwipeCommit:
                                                           (email, action) {
                                                         _executeBatchAction(

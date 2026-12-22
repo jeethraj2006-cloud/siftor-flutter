@@ -129,6 +129,14 @@ final List<EmailItem> kDemoMockEmails = [
         'Seat: 14A (Window)\n'
         'Carry-on: 1 personal item + 1 overhead bag included\n\n'
         'Please arrive at the terminal at least 75 minutes prior to departure.',
+    attachments: const [
+      EmailAttachment(
+        filename: 'BoardingPass_CA418.pdf',
+        mimeType: 'application/pdf',
+        size: 151552,
+        attachmentId: 'demo-boarding-pass',
+      ),
+    ],
     isKnownContact: false,
     hasRepliedBefore: false,
     hasUnsubscribeHeader: false,
