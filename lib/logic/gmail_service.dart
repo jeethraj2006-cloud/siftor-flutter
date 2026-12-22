@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
@@ -74,6 +74,7 @@ class GmailService {
 
   bool get isConnected => _account != null && _authHeaders != null;
   String? get connectedEmail => _account?.email;
+  String? get displayName => _account?.displayName;
 
   GoogleSignIn _getOrCreateSignIn() {
     return _googleSignIn ??= GoogleSignIn(
@@ -184,7 +185,7 @@ class GmailService {
         return (email: profileEmail, messages: <EmailItem>[]);
       }
 
-      final results = <EmailItem>[];
+      final fetchedMessages = <gmail.Message>[];
       const chunkSize = 6;
       for (var i = 0; i < ids.length; i += chunkSize) {
         final end = (i + chunkSize < ids.length) ? i + chunkSize : ids.length;
@@ -194,12 +195,122 @@ class GmailService {
             (id) => api.users.messages.get('me', id, format: 'full'),
           ),
         );
-        for (final msg in fetched) {
-          results.add(_mapMessageToEmailItem(msg));
+        fetchedMessages.addAll(fetched);
+      }
+
+      final items = fetchedMessages.map(mapMessageToEmailItem).toList();
+      final candidates = items
+          .where(_canBeKnownContact)
+          .map((e) => e.senderEmail.toLowerCase())
+          .toSet()
+          .toList();
+      final contacts = <String>{};
+      for (var i = 0; i < candidates.length; i += chunkSize) {
+        final chunk = candidates.skip(i).take(chunkSize).toList();
+        final known = await Future.wait(
+          chunk.map((address) => _hasWrittenTo(api, address)),
+        );
+        for (var j = 0; j < chunk.length; j++) {
+          if (known[j]) contacts.add(chunk[j]);
         }
       }
+
+      final results = [
+        for (var i = 0; i < items.length; i++)
+          contacts.contains(items[i].senderEmail.toLowerCase()) &&
+                  _canBeKnownContact(items[i])
+              ? mapMessageToEmailItem(
+                  fetchedMessages[i],
+                  hasRepliedBefore: true,
+                )
+              : items[i],
+      ];
       return (email: profileEmail, messages: results);
     });
+  }
+
+  static final RegExp _plainAddress = RegExp(r'^[\w.+\-]+@[\w.\-]+$');
+  static final RegExp _automatedAddress = RegExp(
+    r'no[-_]?reply|donotreply|newsletter|updates|notifications|digest|marketing|promo|deals|alerts|billing|support',
+    caseSensitive: false,
+  );
+
+  /// A From address is easy to forge, so an unauthenticated sender cannot be a
+  /// known contact.
+  static bool _canBeKnownContact(EmailItem item) =>
+      item.isSenderAuthenticated &&
+      !item.hasUnsubscribeHeader &&
+      !item.hasBulkHeader &&
+      !_automatedAddress.hasMatch(item.senderEmail) &&
+      _plainAddress.hasMatch(item.senderEmail);
+
+  /// Looks in the Sent folder for an email to [address].
+  Future<bool> _hasWrittenTo(gmail.GmailApi api, String address) async {
+    try {
+      final sent = await api.users.messages.list(
+        'me',
+        q: 'in:sent to:$address',
+        maxResults: 3,
+      );
+      for (final ref in sent.messages ?? const <gmail.Message>[]) {
+        final id = ref.id;
+        if (id == null) continue;
+        final msg = await api.users.messages.get(
+          'me',
+          id,
+          format: 'metadata',
+          metadataHeaders: ['To', 'Cc'],
+        );
+        // Gmail search also returns partial matches. Compare full addresses.
+        final headers = msg.payload?.headers;
+        final recipients = '${_header(headers, 'To')},${_header(headers, 'Cc')}';
+        if (containsAddress(recipients, address)) return true;
+      }
+      return false;
+    } on gmail.DetailedApiRequestError catch (err) {
+      if (err.status == 401) rethrow;
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @visibleForTesting
+  static bool containsAddress(String recipients, String address) {
+    final target = address.toLowerCase();
+    return RegExp(r'[^\s<>,;:"()]+@[^\s<>,;:"()]+')
+        .allMatches(recipients)
+        .any((m) => m.group(0)!.toLowerCase() == target);
+  }
+
+  /// Returns true if Gmail recorded a DMARC pass for the domain of
+  /// [senderEmail]. Gmail adds its result above all other headers, so only the
+  /// first Authentication-Results header is safe to use.
+  @visibleForTesting
+  static bool isSenderAuthenticated(
+    List<gmail.MessagePartHeader>? headers,
+    String senderEmail,
+  ) {
+    final domain = senderEmail.toLowerCase().split('@').last;
+    if (domain.isEmpty) return false;
+    // The sender controls quoted text and comments. Remove them first.
+    final results = _header(headers, 'Authentication-Results')
+        .toLowerCase()
+        .replaceAll(RegExp(r'"[^"]*"'), '')
+        .replaceAll(RegExp(r'\([^()]*\)'), '')
+        .split(';')
+        .map((s) => s.trim())
+        .toList();
+    if (results.first != 'mx.google.com') return false;
+    for (final result in results.skip(1)) {
+      if (!RegExp(r'^dmarc=pass(\s|$)').hasMatch(result)) continue;
+      final from =
+          RegExp(r'\bheader\.from=([\w.\-]+)').firstMatch(result)?.group(1);
+      if (from != null && (domain == from || domain.endsWith('.$from'))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<void> archiveMessage(String gmailId) async {
@@ -406,7 +517,11 @@ class GmailService {
     return null;
   }
 
-  static EmailItem _mapMessageToEmailItem(gmail.Message msg) {
+  @visibleForTesting
+  static EmailItem mapMessageToEmailItem(
+    gmail.Message msg, {
+    bool hasRepliedBefore = false,
+  }) {
     final headers = msg.payload?.headers;
     final fromHeader = _header(headers, 'From');
     final subjectHeader = _header(headers, 'Subject');
@@ -445,21 +560,9 @@ class GmailService {
       body = body.substring(0, 3500);
     }
 
-    final lowerEmail = sender.email.toLowerCase();
-    final looksAutomated = RegExp(
-      r'no[-_]?reply|donotreply|newsletter|updates|notifications|digest|marketing|promo|deals|alerts|billing|support',
-      caseSensitive: false,
-    ).hasMatch(lowerEmail);
     final labelIds = msg.labelIds ?? const <String>[];
-    final isPersonal = labelIds.contains('CATEGORY_PERSONAL');
     final isPromoOrSocial = labelIds.contains('CATEGORY_PROMOTIONS') ||
         labelIds.contains('CATEGORY_SOCIAL');
-
-    final isKnownContact = !hasUnsubHeader &&
-        !hasBulkHeader &&
-        !looksAutomated &&
-        !isPromoOrSocial &&
-        isPersonal;
 
     return EmailItem(
       id: 'gmail-${msg.id ?? receivedAt}',
@@ -474,12 +577,13 @@ class GmailService {
       receivedAt: receivedAt,
       subject: subject,
       body: body,
-      isKnownContact: isKnownContact,
-      hasRepliedBefore: false,
+      isKnownContact: false,
+      hasRepliedBefore: hasRepliedBefore,
+      isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),
       hasUnsubscribeHeader: hasUnsubHeader,
       hasBulkHeader: hasBulkHeader || isPromoOrSocial,
       unsubscribeUrl: _extractUnsubscribeUrl(unsubHeader),
-      suggestedVoiceNote: 'thanks for sending this over, I will follow up shortly',
+      suggestedVoiceNote: '',
     );
   }
 }

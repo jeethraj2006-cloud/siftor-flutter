@@ -26,10 +26,14 @@ class SiftorHomeScreen extends StatefulWidget {
     super.key,
     required this.isDarkMode,
     required this.onToggleTheme,
+    this.gmailService,
   });
 
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
+
+  /// Tests use this parameter to supply a fake Gmail service.
+  final GmailService? gmailService;
 
   @override
   State<SiftorHomeScreen> createState() => _SiftorHomeScreenState();
@@ -41,7 +45,13 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static const String _keySyncPref = 'siftor_sync_gmail_v1';
   static const String _keyMuted = 'siftor_muted_senders_v1';
 
-  final GmailService _gmailService = GmailService();
+  static const String _demoSignature = 'Alex';
+  static const String _syncOffMessage =
+      'Not sent · Turn on Sync actions to Gmail to reply';
+
+  late final GmailService _gmailService =
+      widget.gmailService ?? GmailService();
+  final Set<String> _sendingReplyIds = <String>{};
   late final List<ScoredEmail> _freshDemo;
   late final Map<String, ScoredEmail> _demoById;
 
@@ -657,32 +667,51 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   void _openVoiceReply(bool autoRecord) {
     final cards = _stackCards;
     if (cards.isEmpty) return;
+    final email = cards.first;
+    final isDemo = email.source == DataSourceMode.demo;
+    // Stop here, before the user writes a draft that Siftor cannot send.
+    if (!isDemo && !_syncGmailActions) {
+      _showToast(_syncOffMessage, ToastTone.unsub);
+      return;
+    }
+    if (_sendingReplyIds.contains(email.id)) {
+      _showToast('Your reply is on its way', ToastTone.neutral);
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => VoiceReplySheet(
-        email: cards.first,
+        email: email,
         autoStartRecording: autoRecord,
         onSendReply: _handleSendReply,
+        signatureName: isDemo ? _demoSignature : _gmailService.displayName,
       ),
     );
   }
 
   Future<void> _handleSendReply(ScoredEmail email, String draft) async {
-    final isLive = _sourceMode == DataSourceMode.gmail &&
-        _syncGmailActions &&
-        email.gmailId != null;
+    final isLive = email.source == DataSourceMode.gmail;
+    var archivedInGmail = false;
 
     if (isLive) {
+      if (!_syncGmailActions || email.gmailId == null) {
+        _showToast(_syncOffMessage, ToastTone.unsub);
+        return;
+      }
+      if (_sendingReplyIds.contains(email.id)) return;
       final ok = await showSiftorConfirmDialog(
         context: context,
         title: 'Send reply to ${email.senderName}?',
         description:
-            'Siftor will send this email through your Gmail account (${email.senderEmail}) and archive the original message.',
+            'From: ${_gmailEmail ?? 'your Gmail account'}\n'
+            'To: ${email.senderEmail}\n\n'
+            'Siftor will send this reply and archive the original message.',
         confirmLabel: 'Send Reply',
       );
       if (!ok || !mounted) return;
+      _sendingReplyIds.add(email.id);
       try {
         await _gmailService.sendReply(
           to: email.senderEmail,
@@ -690,10 +719,20 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           body: draft,
           threadId: email.threadId,
         );
-        await _gmailService.archiveMessage(email.gmailId!);
       } catch (err) {
+        _sendingReplyIds.remove(email.id);
         if (mounted) _showToast('$err', ToastTone.unsub);
         return;
+      }
+      // Gmail accepted the reply. An archive failure must not look like a send
+      // failure, because the user could then send the reply again.
+      try {
+        await _gmailService.archiveMessage(email.gmailId!);
+        archivedInGmail = true;
+      } catch (_) {
+        archivedInGmail = false;
+      } finally {
+        _sendingReplyIds.remove(email.id);
       }
     }
 
@@ -712,7 +751,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           action: TriageAction.replied,
           timestamp: DateTime.now().millisecondsSinceEpoch,
           replyPreview: draft,
-          syncedToGmail: isLive,
+          syncedToGmail: archivedInGmail,
         ),
         ..._history,
       ];
@@ -720,9 +759,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _persistDemoStateIfNeeded();
 
     _showToast(
-      isLive
-          ? 'Sent via Gmail to ${email.senderName}'
-          : 'Reply sent to ${email.senderName}',
+      !isLive
+          ? 'Demo reply to ${email.senderName} · Nothing was sent'
+          : archivedInGmail
+              ? 'Sent via Gmail to ${email.senderName}'
+              : 'Sent to ${email.senderName} · Still in your Gmail inbox',
       ToastTone.done,
       canUndo: !isLive,
     );
@@ -1121,6 +1162,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                 onAction: _triggerButtonSwipe,
                                                 onOpenVoiceReply:
                                                     _openVoiceReply,
+                                                voiceEnabled: _sourceMode ==
+                                                    DataSourceMode.demo,
                                               ),
                                             ),
                                           ],

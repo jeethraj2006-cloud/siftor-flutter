@@ -6,8 +6,8 @@ Ported directly from the [Siftor](https://github.com/jeethraj2006-cloud/Siftor) 
 
 ## Features
 - **On-Device 3-Tier Human-First Priority Sorting** (`lib/logic/email_priority_scorer.dart`):
-  - **Tier 1 (Priority):** Known contacts, replied-before threads, plus protected transactional alerts (OTPs, login codes, flights, bank alerts) even from `noreply@` / `notifications@`.
-  - **Tier 2 (General):** Regular unknown non-promotional senders.
+  - **Tier 1 (Priority):** People you emailed before. Also login codes, flights, and receipts from senders that pass DMARC, even from `noreply@` / `notifications@`.
+  - **Tier 2 (General):** Unknown senders. Alerts with pressure words such as "urgent" or "password reset" also stay here.
   - **Tier 3 (Low Priority):** Newsletters, bulk mail, promo senders, and unsubscribe-header emails.
 - **Physics-Based Swipe Card Deck** with spring-back, subtle rotation, `HapticFeedback`, tilted stamps, and axis-separated vertical scrolling inside each card:
   - **Swipe Right:** Green `DONE` stamp (Archive / Mark Done)
@@ -16,7 +16,7 @@ Ported directly from the [Siftor](https://github.com/jeethraj2006-cloud/Siftor) 
   - **Undo** button & toast Undo to restore the last swiped card/batch
 - **Zero-Server Privacy Onboarding Card** (shown on first launch and accessible from Settings shield icon).
 - **STACK | LIST View Toggle** with instant search, `Select All` / `Clear All`, and bulk actions (`Done`, `Later`, `Unsub`).
-- **Saved for Later View**, **Voice Reply Bottom Sheet** (local deterministic polisher `polishNoteIntoEmail`), and **Inbox Zero!** celebration screen with session stats.
+- **Saved for Later View**, **Reply Bottom Sheet** (local deterministic polisher `polishNoteIntoEmail`, with a simulated voice recorder in Demo Mode only), and **Inbox Zero!** celebration screen with session stats.
 - **Demo Mode** works immediately with 12 realistic mock emails (zero login required).
 - **Live Gmail Mode** via `google_sign_in` + `googleapis` (`https://www.googleapis.com/auth/gmail.modify`) — tokens stay strictly in memory only; real emails are never written to disk.
 
