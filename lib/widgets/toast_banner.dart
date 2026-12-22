@@ -35,8 +35,8 @@ class ToastBanner extends StatelessWidget {
 
     final hasLink = toast.actionLabel != null &&
         toast.actionHref != null &&
-        (toast.actionHref!.startsWith('https://') ||
-            toast.actionHref!.startsWith('mailto:'));
+        RegExp(r'^(https://|mailto:)', caseSensitive: false)
+            .hasMatch(toast.actionHref!);
 
     return Material(
       color: Colors.transparent,

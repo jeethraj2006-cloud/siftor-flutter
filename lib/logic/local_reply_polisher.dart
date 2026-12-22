@@ -72,7 +72,7 @@ String polishNoteIntoEmail(String rawNote, EmailItem email) {
       .replaceAll(RegExp(r'\bmin\b', caseSensitive: false), 'minutes')
       .replaceAll(RegExp(r'\bmins\b', caseSensitive: false), 'minutes')
       .replaceAll(RegExp(r'\bwk\b', caseSensitive: false), 'week')
-      .replaceAll(RegExp(r'\bw\/\b', caseSensitive: false), 'with')
+      .replaceAll(RegExp(r'\bw\/(?=\s|\w|$)', caseSensitive: false), 'with')
       .replaceAllMapped(
         RegExp(r'\b(\d{1,2})\s*(am|pm)\b', caseSensitive: false),
         (m) => '${m[1]}:00 ${m[2]!.toUpperCase()}',

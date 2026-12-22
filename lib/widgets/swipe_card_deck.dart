@@ -83,6 +83,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     final oldTopId = oldWidget.cards.isNotEmpty ? oldWidget.cards.first.id : null;
     final newTopId = widget.cards.isNotEmpty ? widget.cards.first.id : null;
     if (oldTopId != newTopId && _exitDirection == null) {
+      _animController.stop();
       _resetDragState();
       if (_bodyScrollController.hasClients) {
         _bodyScrollController.jumpTo(0);
@@ -110,6 +111,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   }
 
   void _springBack() {
+    if (_exitDirection != null) return;
     final start = _dragOffset;
     _isDragging = false;
     _crossedThreshold = false;

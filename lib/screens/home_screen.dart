@@ -426,6 +426,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       },
     ).whenComplete(() {
       _privacyDialogOpen = false;
+      if (!mounted) return;
       _markPrivacySeen();
     });
   }
@@ -784,6 +785,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       if (next != ViewMode.list) _selectedIds = <String>{};
+      if (next != ViewMode.stack) _pendingExit = null;
       _viewMode = next;
     });
   }

@@ -103,9 +103,9 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     HapticFeedback.selectionClick();
     _timer?.cancel();
     final polished = polishNoteIntoEmail(source, widget.email.item);
+    _draftController.text = polished;
     setState(() {
       _isRecording = false;
-      _draftController.text = polished;
       _hasPolishedDraft = true;
       _justPolished = true;
     });

@@ -149,6 +149,7 @@ class GmailService {
     } on gmail.DetailedApiRequestError catch (err) {
       if (err.status == 401) {
         _authHeaders = null;
+        _account = null;
         throw const GmailAuthException(
           'Your Gmail session expired. Please reconnect.',
           statusCode: 401,
