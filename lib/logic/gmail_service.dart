@@ -82,6 +82,25 @@ class GmailService {
     );
   }
 
+  /// Attempts to restore a previous Google Sign-In session natively without
+  /// showing UI or storing tokens locally. Returns null quietly on failure.
+  Future<String?> trySilentSignIn() async {
+    if (kIsWeb) return null;
+    try {
+      final signInClient = _getOrCreateSignIn();
+      final account = await signInClient.signInSilently();
+      if (account == null) return null;
+      final headers = await account.authHeaders;
+      _account = account;
+      _authHeaders = headers;
+      return account.email;
+    } catch (_) {
+      _authHeaders = null;
+      _account = null;
+      return null;
+    }
+  }
+
   Future<String> signIn() async {
     if (kIsWeb) {
       throw const GmailAuthException(

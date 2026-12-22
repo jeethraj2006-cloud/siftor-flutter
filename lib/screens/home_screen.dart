@@ -126,6 +126,25 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         }
       });
     }
+
+    unawaited(_restoreGmailSession());
+  }
+
+  Future<void> _restoreGmailSession() async {
+    final restoredEmail = await _gmailService.trySilentSignIn();
+    if (!mounted ||
+        restoredEmail == null ||
+        _sourceMode == DataSourceMode.gmail ||
+        _isConnectingGmail) {
+      return;
+    }
+    await _loadGmailInbox(
+      onSuccessClose: () {
+        if (_privacyDialogOpen && mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+    );
   }
 
   ({
