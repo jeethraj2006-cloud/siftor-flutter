@@ -14,6 +14,7 @@ enum TriageAction {
   done,
   later,
   unsub,
+  trash,
   replied,
 }
 
@@ -66,6 +67,7 @@ class EmailItem {
     this.hasBulkHeader = false,
     this.isTimeSensitive = false,
     this.isSenderAuthenticated = false,
+    this.isStarred = false,
     required this.suggestedVoiceNote,
     this.source = DataSourceMode.demo,
     this.gmailId,
@@ -93,11 +95,38 @@ class EmailItem {
   /// True if Gmail confirmed with DMARC that the From domain is genuine.
   /// This value does not mean that the sender is honest.
   final bool isSenderAuthenticated;
+  final bool isStarred;
   final String suggestedVoiceNote;
   final DataSourceMode source;
   final String? gmailId;
   final String? threadId;
   final String? unsubscribeUrl;
+
+  EmailItem copyWith({bool? isStarred}) => EmailItem(
+        id: id,
+        senderName: senderName,
+        senderEmail: senderEmail,
+        avatarInitials: avatarInitials,
+        avatarColor: avatarColor,
+        timestamp: timestamp,
+        receivedAt: receivedAt,
+        subject: subject,
+        body: body,
+        bodyHtml: bodyHtml,
+        bodyLinks: bodyLinks,
+        isKnownContact: isKnownContact,
+        hasRepliedBefore: hasRepliedBefore,
+        hasUnsubscribeHeader: hasUnsubscribeHeader,
+        hasBulkHeader: hasBulkHeader,
+        isTimeSensitive: isTimeSensitive,
+        isSenderAuthenticated: isSenderAuthenticated,
+        isStarred: isStarred ?? this.isStarred,
+        suggestedVoiceNote: suggestedVoiceNote,
+        source: source,
+        gmailId: gmailId,
+        threadId: threadId,
+        unsubscribeUrl: unsubscribeUrl,
+      );
 }
 
 class PriorityResult {
@@ -138,11 +167,17 @@ class ScoredEmail {
   String get body => item.body;
   String? get bodyHtml => item.bodyHtml;
   List<EmailBodyLink> get bodyLinks => item.bodyLinks;
+  bool get isStarred => item.isStarred;
   String get suggestedVoiceNote => item.suggestedVoiceNote;
   DataSourceMode get source => item.source;
   String? get gmailId => item.gmailId;
   String? get threadId => item.threadId;
   String? get unsubscribeUrl => item.unsubscribeUrl;
+
+  ScoredEmail copyWith({EmailItem? item}) => ScoredEmail(
+        item: item ?? this.item,
+        priority: priority,
+      );
 }
 
 class HistoryBatch {

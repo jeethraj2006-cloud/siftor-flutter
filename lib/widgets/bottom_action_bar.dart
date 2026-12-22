@@ -99,7 +99,7 @@ class BottomActionBar extends StatelessWidget {
           ),
         ),
 
-        // Right: Archive / Done (green)
+        // Right: Done / Mark as Read (green)
         _SquareActionButton(
           icon: Icons.check_rounded,
           iconSize: 22,
@@ -107,7 +107,7 @@ class BottomActionBar extends StatelessWidget {
           borderColor: c.done.withValues(alpha: 0.38),
           backgroundColor: c.surface,
           enabled: hasActiveCard,
-          tooltip: 'Archive / Done',
+          tooltip: 'Done · Mark as Read',
           onTap: () {
             HapticFeedback.selectionClick();
             onAction(TriageAction.done);

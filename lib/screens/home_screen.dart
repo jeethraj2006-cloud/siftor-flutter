@@ -82,6 +82,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   List<ScoredEmail> _savedForLater = [];
   List<ScoredEmail> _archivedEmails = [];
   List<ScoredEmail> _unsubEmails = [];
+  List<ScoredEmail> _trashedEmails = [];
   List<HistoryBatch> _history = [];
 
   PendingCardExit? _pendingExit;
@@ -121,6 +122,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _savedForLater = demoState.saved;
       _archivedEmails = demoState.archived;
       _unsubEmails = demoState.unsub;
+      _trashedEmails = demoState.trashed;
       _history = demoState.history;
     });
 
@@ -157,6 +159,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     List<ScoredEmail> saved,
     List<ScoredEmail> archived,
     List<ScoredEmail> unsub,
+    List<ScoredEmail> trashed,
     List<HistoryBatch> history,
   }) _decodeDemoState(String? raw) {
     if (raw != null && raw.isNotEmpty) {
@@ -178,6 +181,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         final saved = hydrate('savedIds');
         final archived = hydrate('archivedIds');
         final unsub = hydrate('unsubIds');
+        final trashed = hydrate('trashedIds');
         final history = <HistoryBatch>[];
         for (final entry in (decoded['history'] as List<dynamic>? ?? const [])) {
           if (entry is! Map<String, dynamic>) continue;
@@ -212,6 +216,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           saved: saved,
           archived: archived,
           unsub: unsub,
+          trashed: trashed,
           history: history,
         );
       } catch (_) {
@@ -223,6 +228,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       saved: <ScoredEmail>[],
       archived: <ScoredEmail>[],
       unsub: <ScoredEmail>[],
+      trashed: <ScoredEmail>[],
       history: <HistoryBatch>[],
     );
   }
@@ -234,6 +240,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       'savedIds': _savedForLater.map((e) => e.id).toList(),
       'archivedIds': _archivedEmails.map((e) => e.id).toList(),
       'unsubIds': _unsubEmails.map((e) => e.id).toList(),
+      'trashedIds': _trashedEmails.map((e) => e.id).toList(),
       'history': _history.map((h) => h.toDemoJson()).toList(),
     };
     _prefs!.setString(_keyDemoState, jsonEncode(payload));
@@ -293,6 +300,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _savedForLater = [];
       _archivedEmails = [];
       _unsubEmails = [];
+      _trashedEmails = [];
       _history = [];
       _mutedSenders =
           _mutedSenders.where((a) => !demoSenders.contains(a)).toList();
@@ -327,6 +335,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _savedForLater = demo.saved;
       _archivedEmails = demo.archived;
       _unsubEmails = demo.unsub;
+      _trashedEmails = demo.trashed;
       _history = demo.history;
       _viewMode = ViewMode.stack;
     });
@@ -358,6 +367,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         _savedForLater = [];
         _archivedEmails = [];
         _unsubEmails = [];
+        _trashedEmails = [];
         _history = [];
         _pendingExit = null;
         _focusedEmailId = null;
@@ -421,6 +431,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         ..._savedForLater.map((e) => e.id),
         ..._archivedEmails.map((e) => e.id),
         ..._unsubEmails.map((e) => e.id),
+        ..._trashedEmails.map((e) => e.id),
       };
       final fresh = <EmailItem>[];
       for (final msg in resp.messages) {
@@ -564,13 +575,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         .toList();
     final shouldSyncGmail = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
-        (action == TriageAction.done || action == TriageAction.unsub) &&
+        (action == TriageAction.done ||
+            action == TriageAction.unsub ||
+            action == TriageAction.trash) &&
         gmailTargets.isNotEmpty;
 
     final prevActive = List<ScoredEmail>.from(_activeEmails);
     final prevArchived = List<ScoredEmail>.from(_archivedEmails);
     final prevSaved = List<ScoredEmail>.from(_savedForLater);
     final prevUnsub = List<ScoredEmail>.from(_unsubEmails);
+    final prevTrashed = List<ScoredEmail>.from(_trashedEmails);
     final prevMuted = List<String>.from(_mutedSenders);
 
     final existingMutedSet = _mutedSenders.toSet();
@@ -600,6 +614,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           ...emails,
           ..._savedForLater.where((e) => !targetIds.contains(e.id)),
         ];
+      } else if (action == TriageAction.trash) {
+        _trashedEmails = [
+          ...emails,
+          ..._trashedEmails.where((e) => !targetIds.contains(e.id)),
+        ];
       } else {
         _unsubEmails = [
           ...emails,
@@ -614,7 +633,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     if (shouldSyncGmail) {
       try {
         await Future.wait(
-          gmailTargets.map((e) => _gmailService.archiveMessage(e.gmailId!)),
+          gmailTargets.map((e) => switch (action) {
+                TriageAction.done => _gmailService.markAsRead(e.gmailId!),
+                TriageAction.trash => _gmailService.trashMessage(e.gmailId!),
+                _ => _gmailService.archiveMessage(e.gmailId!),
+              }),
         );
       } catch (err) {
         if (!mounted) return;
@@ -623,6 +646,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           _archivedEmails = prevArchived;
           _savedForLater = prevSaved;
           _unsubEmails = prevUnsub;
+          _trashedEmails = prevTrashed;
           _mutedSenders = prevMuted;
         });
         _showToast('$err', ToastTone.unsub);
@@ -651,8 +675,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     if (action == TriageAction.done) {
       _showToast(
         isBulk
-            ? 'Archived ${emails.length} ${emails.length == 1 ? 'email' : 'emails'}${shouldSyncGmail ? ' in Gmail' : ''}'
-            : 'Archived · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
+            ? 'Marked ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} as read${shouldSyncGmail ? ' in Gmail' : ''}'
+            : 'Marked as read · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
         ToastTone.done,
         canUndo: true,
       );
@@ -662,6 +686,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             ? 'Saved ${emails.length} locally for Later'
             : 'Saved for Later · ${emails.first.senderName}',
         ToastTone.later,
+        canUndo: true,
+      );
+    } else if (action == TriageAction.trash) {
+      _showToast(
+        isBulk
+            ? 'Moved ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} to Trash'
+            : 'Moved to Trash · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
+        ToastTone.unsub,
         canUndo: true,
       );
     } else {
@@ -688,17 +720,27 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
     if (_sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
-        (action == TriageAction.done || action == TriageAction.unsub)) {
+        (action == TriageAction.done ||
+            action == TriageAction.unsub ||
+            action == TriageAction.trash)) {
       final ok = await showSiftorConfirmDialog(
         context: context,
         title: action == TriageAction.done
-            ? 'Archive ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'}?'
-            : 'Archive & mute ${batch.length} ${batch.length == 1 ? 'sender' : 'senders'}?',
+            ? 'Mark ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} as read?'
+            : action == TriageAction.trash
+                ? 'Move ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} to Trash?'
+                : 'Archive & mute ${batch.length} ${batch.length == 1 ? 'sender' : 'senders'}?',
         description: action == TriageAction.done
-            ? 'This removes the INBOX label from these messages in your Gmail account. You can Undo right afterward.'
-            : 'This removes the INBOX label from these messages in Gmail and marks their senders as muted locally in Siftor.',
-        confirmLabel: action == TriageAction.done ? 'Archive' : 'Archive & Mute',
-        isDanger: action == TriageAction.unsub,
+            ? 'This removes the UNREAD label in your Gmail account while keeping them in your Inbox. You can Undo right afterward.'
+            : action == TriageAction.trash
+                ? 'This moves these messages to your Gmail Trash. You can Undo right afterward.'
+                : 'This removes the INBOX label from these messages in Gmail and marks their senders as muted locally in Siftor.',
+        confirmLabel: action == TriageAction.done
+            ? 'Mark as Read'
+            : action == TriageAction.trash
+                ? 'Move to Trash'
+                : 'Archive & Mute',
+        isDanger: action == TriageAction.unsub || action == TriageAction.trash,
       );
       if (!ok || !mounted) return;
     }
@@ -721,12 +763,17 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
     if (last.syncedToGmail &&
         (last.action == TriageAction.done ||
-            last.action == TriageAction.unsub)) {
+            last.action == TriageAction.unsub ||
+            last.action == TriageAction.trash)) {
       try {
         await Future.wait(
           last.emails
               .where((e) => e.gmailId != null)
-              .map((e) => _gmailService.unarchiveMessage(e.gmailId!)),
+              .map((e) => switch (last.action) {
+                    TriageAction.done => _gmailService.markAsUnread(e.gmailId!),
+                    TriageAction.trash => _gmailService.untrashMessage(e.gmailId!),
+                    _ => _gmailService.unarchiveMessage(e.gmailId!),
+                  }),
         );
       } catch (err) {
         if (mounted) _showToast('$err', ToastTone.unsub);
@@ -743,6 +790,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           _savedForLater.where((e) => !restoredIds.contains(e.id)).toList();
       _unsubEmails =
           _unsubEmails.where((e) => !restoredIds.contains(e.id)).toList();
+      _trashedEmails =
+          _trashedEmails.where((e) => !restoredIds.contains(e.id)).toList();
 
       if (last.addedMutedSenders.isNotEmpty) {
         final remove = last.addedMutedSenders.toSet();
@@ -897,13 +946,42 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _showToast('Moved to Stack · ${email.senderName}', ToastTone.neutral);
   }
 
+  Future<void> _handleToggleStar(ScoredEmail email) async {
+    final nextStarred = !email.isStarred;
+    void applyStar(bool starred) {
+      ScoredEmail update(ScoredEmail e) => e.id == email.id
+          ? e.copyWith(item: e.item.copyWith(isStarred: starred))
+          : e;
+      _activeEmails = _activeEmails.map(update).toList();
+      _savedForLater = _savedForLater.map(update).toList();
+      _archivedEmails = _archivedEmails.map(update).toList();
+      _unsubEmails = _unsubEmails.map(update).toList();
+      _trashedEmails = _trashedEmails.map(update).toList();
+    }
+
+    setState(() => applyStar(nextStarred));
+
+    final shouldSync = _sourceMode == DataSourceMode.gmail &&
+        _syncGmailActions &&
+        email.gmailId != null;
+    if (shouldSync) {
+      try {
+        await _gmailService.toggleStar(email.gmailId!, nextStarred);
+      } catch (err) {
+        if (!mounted) return;
+        setState(() => applyStar(!nextStarred));
+        _showToast('$err', ToastTone.unsub);
+      }
+    }
+  }
+
   Future<void> _handleArchiveSaved(ScoredEmail email) async {
     final shouldSync = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         email.gmailId != null;
     if (shouldSync) {
       try {
-        await _gmailService.archiveMessage(email.gmailId!);
+        await _gmailService.markAsRead(email.gmailId!);
       } catch (err) {
         if (mounted) _showToast('$err', ToastTone.unsub);
         return;
@@ -930,7 +1008,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
     _persistDemoStateIfNeeded();
     _showToast(
-      'Archived · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
+      'Marked as read · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
       ToastTone.done,
       canUndo: true,
     );
@@ -949,7 +1027,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
     final stackCards = _stackCards;
-    final cleared = _archivedEmails.length + _unsubEmails.length;
+    final cleared =
+        _archivedEmails.length + _unsubEmails.length + _trashedEmails.length;
     final muted = _unsubEmails.length;
     final minutesSaved =
         cleared == 0 ? 0 : math.max(1, ((cleared * 28 + muted * 45) / 60).round());
@@ -1284,6 +1363,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                           });
                                         },
                                         onBulkAction: _handleBulkAction,
+                                        onToggleStar: _handleToggleStar,
+                                        onTrash: (email) => _executeBatchAction(
+                                          [email],
+                                          TriageAction.trash,
+                                          isBulk: false,
+                                        ),
                                         isLoadingMore: _isLoadingMore,
                                         onNearBottom: () =>
                                             _maybeLoadMoreGmail(force: true),
@@ -1312,6 +1397,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                     child: SwipeCardDeck(
                                                       cards: stackCards,
                                                       pendingExit: _pendingExit,
+                                                      onToggleStar:
+                                                          _handleToggleStar,
+                                                      onTrash: (_) =>
+                                                          _triggerButtonSwipe(
+                                                        TriageAction.trash,
+                                                      ),
                                                       onSwipeCommit:
                                                           (email, action) {
                                                         _executeBatchAction(

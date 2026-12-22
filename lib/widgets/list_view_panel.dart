@@ -17,6 +17,8 @@ class ListViewPanel extends StatefulWidget {
     required this.onClearSelection,
     required this.onOpenInStack,
     required this.onBulkAction,
+    this.onToggleStar,
+    this.onTrash,
     this.onNearBottom,
     this.isLoadingMore = false,
   });
@@ -30,6 +32,8 @@ class ListViewPanel extends StatefulWidget {
   final VoidCallback onClearSelection;
   final ValueChanged<ScoredEmail> onOpenInStack;
   final void Function(TriageAction action, List<String> targetIds) onBulkAction;
+  final ValueChanged<ScoredEmail>? onToggleStar;
+  final ValueChanged<ScoredEmail>? onTrash;
   final VoidCallback? onNearBottom;
   final bool isLoadingMore;
 
@@ -353,6 +357,12 @@ class _ListViewPanelState extends State<ListViewPanel> {
                               HapticFeedback.selectionClick();
                               widget.onOpenInStack(group.$4[i]);
                             },
+                            onToggleStar: widget.onToggleStar != null
+                                ? () => widget.onToggleStar!(group.$4[i])
+                                : null,
+                            onTrash: widget.onTrash != null
+                                ? () => widget.onTrash!(group.$4[i])
+                                : null,
                           ),
                           if (i < group.$4.length - 1)
                             Divider(height: 1, thickness: 1, color: c.border),
@@ -485,7 +495,7 @@ class _ListViewPanelState extends State<ListViewPanel> {
                             },
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: _BulkButton(
                             label: 'LATER',
@@ -502,7 +512,24 @@ class _ListViewPanelState extends State<ListViewPanel> {
                             },
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _BulkButton(
+                            label: 'TRASH',
+                            icon: Icons.delete_outline_rounded,
+                            bg: c.unsub.withValues(alpha: 0.12),
+                            fg: c.unsubText,
+                            border: c.unsub.withValues(alpha: 0.40),
+                            onTap: () {
+                              HapticFeedback.mediumImpact();
+                              widget.onBulkAction(
+                                TriageAction.trash,
+                                visibleSelected.toList(),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: _BulkButton(
                             label: 'UNSUB',
@@ -538,6 +565,8 @@ class _ListEmailRow extends StatelessWidget {
     required this.preview,
     required this.onToggleSelect,
     required this.onOpen,
+    this.onToggleStar,
+    this.onTrash,
   });
 
   final ScoredEmail email;
@@ -545,6 +574,8 @@ class _ListEmailRow extends StatelessWidget {
   final String preview;
   final VoidCallback onToggleSelect;
   final VoidCallback onOpen;
+  final VoidCallback? onToggleStar;
+  final VoidCallback? onTrash;
 
   @override
   Widget build(BuildContext context) {
@@ -652,7 +683,55 @@ class _ListEmailRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    PriorityBadge(priority: email.priority, compact: true),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: PriorityBadge(
+                              priority: email.priority,
+                              compact: true,
+                            ),
+                          ),
+                        ),
+                        if (onToggleStar != null)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              onToggleStar!();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                email.isStarred
+                                    ? Icons.star_rounded
+                                    : Icons.star_outline_rounded,
+                                size: 18,
+                                color: email.isStarred ? c.later : c.textMuted,
+                              ),
+                            ),
+                          ),
+                        if (onTrash != null) ...[
+                          const SizedBox(width: 4),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              onTrash!();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.delete_outline_rounded,
+                                size: 17,
+                                color: c.unsubText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -698,14 +777,14 @@ class _BulkButton extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 15, color: fg),
-              const SizedBox(width: 5),
+              Icon(icon, size: 13, color: fg),
+              const SizedBox(width: 4),
               Text(
                 label,
                 style: SiftorTypography.mono(
-                  size: 10.5,
+                  size: 9.5,
                   weight: FontWeight.w600,
-                  letterSpacing: 0.7,
+                  letterSpacing: 0.4,
                   color: fg,
                 ),
               ),

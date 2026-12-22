@@ -65,6 +65,12 @@ class _PaginatedFakeGmail extends GmailService {
 
   @override
   Future<void> archiveMessage(String gmailId) async {}
+
+  @override
+  Future<void> markAsRead(String gmailId) async {}
+
+  @override
+  Future<void> markAsUnread(String gmailId) async {}
 }
 
 Future<void> _settle(WidgetTester tester) async {

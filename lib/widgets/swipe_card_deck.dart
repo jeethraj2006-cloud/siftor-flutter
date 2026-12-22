@@ -29,6 +29,8 @@ class SwipeCardDeck extends StatefulWidget {
     required this.onSwipeCommit,
     required this.onClearPendingExit,
     this.onOpenLink,
+    this.onToggleStar,
+    this.onTrash,
   });
 
   final List<ScoredEmail> cards;
@@ -36,6 +38,8 @@ class SwipeCardDeck extends StatefulWidget {
   final void Function(ScoredEmail email, TriageAction action) onSwipeCommit;
   final VoidCallback onClearPendingExit;
   final Future<void> Function(Uri uri)? onOpenLink;
+  final ValueChanged<ScoredEmail>? onToggleStar;
+  final ValueChanged<ScoredEmail>? onTrash;
 
   @override
   State<SwipeCardDeck> createState() => _SwipeCardDeckState();
@@ -141,6 +145,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       TriageAction.done => Offset(size.width * 1.35, 36),
       TriageAction.later => Offset(-size.width * 1.35, 36),
       TriageAction.unsub => Offset(0, size.height * 0.95),
+      TriageAction.trash => Offset(0, size.height * 0.95),
       TriageAction.replied => Offset(size.width * 1.35, 36),
     };
 
@@ -267,7 +272,8 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
                 ? 0.26 * _animController.value
                 : _exitDirection == TriageAction.later
                     ? -0.26 * _animController.value
-                    : _exitDirection == TriageAction.unsub
+                    : _exitDirection == TriageAction.unsub ||
+                            _exitDirection == TriageAction.trash
                         ? 0.04 * _animController.value
                         : _dragOffset.dx * 0.00075)
             : 0.0;
@@ -281,6 +287,12 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
           downProgress: isTop ? downProgress : 0,
           bodyScrollController: isTop ? _bodyScrollController : null,
           onOpenLink: widget.onOpenLink,
+          onToggleStar: isTop && widget.onToggleStar != null
+              ? () => widget.onToggleStar!(email)
+              : null,
+          onTrash: isTop && widget.onTrash != null
+              ? () => widget.onTrash!(email)
+              : null,
           onHeaderVerticalDragStart: isTop
               ? (_) {
                   if (_exitDirection != null) return;
@@ -351,6 +363,8 @@ class _EmailCard extends StatelessWidget {
     required this.downProgress,
     this.bodyScrollController,
     this.onOpenLink,
+    this.onToggleStar,
+    this.onTrash,
     this.onHeaderVerticalDragStart,
     this.onHeaderVerticalDragUpdate,
     this.onHeaderVerticalDragEnd,
@@ -364,6 +378,8 @@ class _EmailCard extends StatelessWidget {
   final double downProgress;
   final ScrollController? bodyScrollController;
   final Future<void> Function(Uri uri)? onOpenLink;
+  final VoidCallback? onToggleStar;
+  final VoidCallback? onTrash;
   final GestureDragStartCallback? onHeaderVerticalDragStart;
   final GestureDragUpdateCallback? onHeaderVerticalDragUpdate;
   final GestureDragEndCallback? onHeaderVerticalDragEnd;
@@ -497,7 +513,46 @@ class _EmailCard extends StatelessWidget {
                                     ),
                                   ),
                                   const SizedBox(height: 8),
-                                  PriorityBadge(priority: email.priority),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: PriorityBadge(
+                                            priority: email.priority,
+                                          ),
+                                        ),
+                                      ),
+                                      if (onToggleStar != null)
+                                        _CardHeaderIconButton(
+                                          icon: email.isStarred
+                                              ? Icons.star_rounded
+                                              : Icons.star_outline_rounded,
+                                          color: email.isStarred
+                                              ? c.later
+                                              : c.textMuted,
+                                          tooltip: email.isStarred
+                                              ? 'Remove star'
+                                              : 'Star email',
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            onToggleStar!();
+                                          },
+                                        ),
+                                      if (onTrash != null) ...[
+                                        const SizedBox(width: 4),
+                                        _CardHeaderIconButton(
+                                          icon: Icons.delete_outline_rounded,
+                                          color: c.unsubText,
+                                          tooltip: 'Move to Trash',
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            onTrash!();
+                                          },
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 ],
                               ),
                             ),
@@ -873,6 +928,44 @@ class _LinkedParagraphState extends State<_LinkedParagraph> {
                   )
                 : TextSpan(text: seg.text),
         ],
+      ),
+    );
+  }
+}
+
+class _CardHeaderIconButton extends StatelessWidget {
+  const _CardHeaderIconButton({
+    required this.icon,
+    required this.color,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: c.border, width: 1),
+            ),
+            child: Icon(icon, size: 16, color: color),
+          ),
+        ),
       ),
     );
   }

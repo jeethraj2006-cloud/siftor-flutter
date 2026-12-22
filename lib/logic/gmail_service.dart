@@ -385,6 +385,51 @@ class GmailService {
     });
   }
 
+  Future<void> markAsRead(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(removeLabelIds: ['UNREAD']),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  Future<void> markAsUnread(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(addLabelIds: ['UNREAD']),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  Future<void> toggleStar(String gmailId, bool isStarred) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(
+          addLabelIds: isStarred ? const ['STARRED'] : null,
+          removeLabelIds: isStarred ? null : const ['STARRED'],
+        ),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  Future<void> trashMessage(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.trash('me', gmailId);
+    });
+  }
+
+  Future<void> untrashMessage(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.untrash('me', gmailId);
+    });
+  }
+
   Future<void> sendReply({
     required String to,
     required String subject,
@@ -635,6 +680,7 @@ class GmailService {
       isKnownContact: false,
       hasRepliedBefore: hasRepliedBefore,
       isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),
+      isStarred: labelIds.contains('STARRED'),
       hasUnsubscribeHeader: hasUnsubHeader,
       hasBulkHeader: hasBulkHeader || isPromoOrSocial,
       unsubscribeUrl: _extractUnsubscribeUrl(unsubHeader),
