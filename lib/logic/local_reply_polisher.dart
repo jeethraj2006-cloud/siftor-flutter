@@ -33,7 +33,14 @@ String _ensurePunctuation(String text) {
 
 /// Transforms a rough spoken/typed note into a polite, clear email reply.
 /// Runs 100% on-device with deterministic grammar and tone rules.
-String polishNoteIntoEmail(String rawNote, EmailItem email) {
+///
+/// [signatureName] is the name of the person who sends the reply. If it is
+/// empty, the reply has no sign-off.
+String polishNoteIntoEmail(
+  String rawNote,
+  EmailItem email, {
+  String? signatureName,
+}) {
   final cleaned = rawNote.trim().replaceAll(RegExp(r'\s+'), ' ');
   if (cleaned.isEmpty) return '';
 
@@ -155,5 +162,7 @@ String polishNoteIntoEmail(String rawNote, EmailItem email) {
     segments.add('Looking forward to hearing from you.');
   }
 
-  return 'Hi $greetingName,\n\n${segments.join(' ')}\n\nBest,\nAlex';
+  final signature = signatureName?.trim() ?? '';
+  final signOff = signature.isEmpty ? '' : '\n\nBest,\n$signature';
+  return 'Hi $greetingName,\n\n${segments.join(' ')}$signOff';
 }

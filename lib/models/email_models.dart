@@ -51,6 +51,7 @@ class EmailItem {
     required this.hasUnsubscribeHeader,
     this.hasBulkHeader = false,
     this.isTimeSensitive = false,
+    this.isSenderAuthenticated = false,
     required this.suggestedVoiceNote,
     this.source = DataSourceMode.demo,
     this.gmailId,
@@ -72,6 +73,10 @@ class EmailItem {
   final bool hasUnsubscribeHeader;
   final bool hasBulkHeader;
   final bool isTimeSensitive;
+
+  /// True if Gmail confirmed with DMARC that the From domain is genuine.
+  /// This value does not mean that the sender is honest.
+  final bool isSenderAuthenticated;
   final String suggestedVoiceNote;
   final DataSourceMode source;
   final String? gmailId;

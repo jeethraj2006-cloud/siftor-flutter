@@ -21,6 +21,15 @@ class EmailPriorityScorer {
     'urgent',
   ];
 
+  /// Phishing emails use these words to create pressure. They do not move an
+  /// unfamiliar sender into Tier 1.
+  static const List<String> _pressureKeywords = [
+    'password reset',
+    'bank alert',
+    'security alert',
+    'urgent',
+  ];
+
   static const List<String> _importantTransactionalKeywords = [
     'flight',
     'boarding pass',
@@ -90,10 +99,18 @@ class EmailPriorityScorer {
     final matchedPromo = _firstMatch(combinedText, _promoContentKeywords);
 
     final isHuman = email.isKnownContact || email.hasRepliedBefore;
+    final matchedPressure = _firstMatch(combinedText, _pressureKeywords);
+    final matchedAlert = matchedUrgent ?? matchedImportant;
+
+    // The sender controls the email text, so keywords alone are not proof.
     final isTransactionalAlert = !email.hasUnsubscribeHeader &&
-        (matchedUrgent != null ||
-            matchedImportant != null ||
-            email.isTimeSensitive);
+        (email.isTimeSensitive ||
+            (email.isSenderAuthenticated &&
+                matchedAlert != null &&
+                matchedPressure == null));
+    final isUnconfirmedAlert = !email.hasUnsubscribeHeader &&
+        !isTransactionalAlert &&
+        matchedAlert != null;
 
     final isBulkNoise = email.hasUnsubscribeHeader ||
         email.hasBulkHeader ||
@@ -167,6 +184,22 @@ class EmailPriorityScorer {
         label: label,
         tone: tone,
         reasons: reasons,
+      );
+    }
+
+    // Tier 2: Alert from an unfamiliar sender. Do not promote it, and do not
+    // hide it in Tier 3, because it can be genuine.
+    if (isUnconfirmedAlert) {
+      return PriorityResult(
+        tier: 2,
+        tierName: 'General',
+        score: 55,
+        label: 'General',
+        tone: PriorityTone.general,
+        reasons: [
+          'Unfamiliar sender mentions "${matchedPressure ?? matchedAlert}"',
+          'Check the sender address',
+        ],
       );
     }
 

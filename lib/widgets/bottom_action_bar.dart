@@ -12,6 +12,7 @@ class BottomActionBar extends StatelessWidget {
     required this.onUndo,
     required this.onAction,
     required this.onOpenVoiceReply,
+    this.voiceEnabled = true,
   });
 
   final bool canUndo;
@@ -19,6 +20,7 @@ class BottomActionBar extends StatelessWidget {
   final VoidCallback onUndo;
   final void Function(TriageAction action) onAction;
   final void Function(bool autoRecord) onOpenVoiceReply;
+  final bool voiceEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -57,9 +59,9 @@ class BottomActionBar extends StatelessWidget {
           },
         ),
 
-        // Center: Voice Reply Mic (#E05A2B accent)
+        // Center: Reply (#E05A2B accent). Shows a mic only when voice is available.
         Tooltip(
-          message: 'Tap to reply or hold to record',
+          message: voiceEnabled ? 'Tap to reply or hold to record' : 'Reply',
           child: Opacity(
             opacity: hasActiveCard ? 1.0 : 0.40,
             child: Material(
@@ -73,7 +75,7 @@ class BottomActionBar extends StatelessWidget {
                         onOpenVoiceReply(false);
                       }
                     : null,
-                onLongPress: hasActiveCard
+                onLongPress: hasActiveCard && voiceEnabled
                     ? () {
                         HapticFeedback.mediumImpact();
                         onOpenVoiceReply(true);
@@ -86,8 +88,8 @@ class BottomActionBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: c.accentHover, width: 1),
                   ),
-                  child: const Icon(
-                    Icons.mic_none_rounded,
+                  child: Icon(
+                    voiceEnabled ? Icons.mic_none_rounded : Icons.reply_rounded,
                     size: 25,
                     color: SiftorColors.paperOffWhite,
                   ),

@@ -13,11 +13,13 @@ class VoiceReplySheet extends StatefulWidget {
     required this.email,
     required this.autoStartRecording,
     required this.onSendReply,
+    this.signatureName,
   });
 
   final ScoredEmail email;
   final bool autoStartRecording;
   final void Function(ScoredEmail email, String draft) onSendReply;
+  final String? signatureName;
 
   @override
   State<VoiceReplySheet> createState() => _VoiceReplySheetState();
@@ -34,10 +36,14 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
   bool _hasPolishedDraft = false;
   bool _justPolished = false;
 
+  /// The recorder and the example notes are simulations. Only demo emails use
+  /// them, because a canned note must not go to a real person.
+  bool get _isDemo => widget.email.source == DataSourceMode.demo;
+
   @override
   void initState() {
     super.initState();
-    _isRecording = widget.autoStartRecording;
+    _isRecording = _isDemo && widget.autoStartRecording;
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
@@ -93,16 +99,22 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     }
   }
 
+  String _polish(String note) => polishNoteIntoEmail(
+        note,
+        widget.email.item,
+        signatureName: widget.signatureName,
+      );
+
   void _handlePolish() {
-    final source = _noteController.text.trim().isNotEmpty
-        ? _noteController.text.trim()
-        : widget.email.suggestedVoiceNote;
+    final typed = _noteController.text.trim();
+    if (typed.isEmpty && !_isDemo) return;
+    final source = typed.isNotEmpty ? typed : widget.email.suggestedVoiceNote;
     if (_noteController.text.trim().isEmpty) {
       _noteController.text = source;
     }
     HapticFeedback.selectionClick();
     _timer?.cancel();
-    final polished = polishNoteIntoEmail(source, widget.email.item);
+    final polished = _polish(source);
     _draftController.text = polished;
     setState(() {
       _isRecording = false;
@@ -114,7 +126,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
   void _handleSend() {
     final raw = _draftController.text.trim().isNotEmpty
         ? _draftController.text.trim()
-        : polishNoteIntoEmail(_noteController.text, widget.email.item);
+        : _polish(_noteController.text);
     if (raw.isEmpty) return;
     HapticFeedback.mediumImpact();
     Navigator.of(context).pop();
@@ -133,6 +145,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final canSend = _draftController.text.trim().isNotEmpty ||
         _noteController.text.trim().isNotEmpty;
+    final canPolish = _isDemo || _noteController.text.trim().isNotEmpty;
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -238,126 +251,128 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Simulated voice recorder
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: c.surfaceDeep,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: c.border, width: 1),
-                        ),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 56,
-                              height: 56,
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  if (_isRecording)
-                                    AnimatedBuilder(
-                                      animation: _pulseController,
-                                      builder: (_, _) {
-                                        final v = _pulseController.value;
-                                        return Transform.scale(
-                                          scale: 0.9 + v * 0.4,
-                                          child: Opacity(
-                                            opacity: (1 - v) * 0.45,
-                                            child: Container(
-                                              width: 48,
-                                              height: 48,
-                                              decoration: BoxDecoration(
-                                                color: c.accent,
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
+                      if (_isDemo) ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: c.surfaceDeep,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: c.border, width: 1),
+                          ),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 56,
+                                height: 56,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    if (_isRecording)
+                                      AnimatedBuilder(
+                                        animation: _pulseController,
+                                        builder: (_, _) {
+                                          final v = _pulseController.value;
+                                          return Transform.scale(
+                                            scale: 0.9 + v * 0.4,
+                                            child: Opacity(
+                                              opacity: (1 - v) * 0.45,
+                                              child: Container(
+                                                width: 48,
+                                                height: 48,
+                                                decoration: BoxDecoration(
+                                                  color: c.accent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(12),
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  Material(
-                                    color: _isRecording
-                                        ? const Color(0xFF9E3424)
-                                        : c.accent,
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: InkWell(
+                                          );
+                                        },
+                                      ),
+                                    Material(
+                                      color: _isRecording
+                                          ? const Color(0xFF9E3424)
+                                          : c.accent,
                                       borderRadius: BorderRadius.circular(12),
-                                      onTap: _toggleRecording,
-                                      child: SizedBox(
-                                        width: 48,
-                                        height: 48,
-                                        child: Icon(
-                                          _isRecording
-                                              ? Icons.stop_rounded
-                                              : Icons.mic_none_rounded,
-                                          color: SiftorColors.paperOffWhite,
-                                          size: 22,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: _toggleRecording,
+                                        child: SizedBox(
+                                          width: 48,
+                                          height: 48,
+                                          child: Icon(
+                                            _isRecording
+                                                ? Icons.stop_rounded
+                                                : Icons.mic_none_rounded,
+                                            color: SiftorColors.paperOffWhite,
+                                            size: 22,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: _isRecording
-                                  ? Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Text(
-                                              'LISTENING · ${_formatTimer(_recordSeconds)}',
-                                              style: SiftorTypography.mono(
-                                                size: 11,
-                                                weight: FontWeight.w600,
-                                                letterSpacing: 0.8,
-                                                color: c.unsubText,
-                                                tabular: true,
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: _isRecording
+                                    ? Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Text(
+                                                'LISTENING · ${_formatTimer(_recordSeconds)}',
+                                                style: SiftorTypography.mono(
+                                                  size: 11,
+                                                  weight: FontWeight.w600,
+                                                  letterSpacing: 0.8,
+                                                  color: c.unsubText,
+                                                  tabular: true,
+                                                ),
                                               ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            'Tap stop to turn your voice note into text.',
+                                            style: SiftorTypography.sans(
+                                              size: 12,
+                                              color: c.textMuted,
                                             ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          'Tap stop to turn your voice note into text.',
-                                          style: SiftorTypography.sans(
-                                            size: 12,
-                                            color: c.textMuted,
                                           ),
-                                        ),
-                                      ],
-                                    )
-                                  : Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'Tap to dictate a rough note',
-                                          style: SiftorTypography.sans(
-                                            size: 13.5,
-                                            weight: FontWeight.w600,
-                                            color: c.textPrimary,
+                                        ],
+                                      )
+                                    : Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Tap to dictate a rough note',
+                                            style: SiftorTypography.sans(
+                                              size: 13.5,
+                                              weight: FontWeight.w600,
+                                              color: c.textPrimary,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          'On-device demo — or type your note below.',
-                                          style: SiftorTypography.sans(
-                                            size: 12,
-                                            color: c.textMuted,
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Simulated in Demo Mode — or type your note below.',
+                                            style: SiftorTypography.sans(
+                                              size: 12,
+                                              color: c.textMuted,
+                                            ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                          ],
+                                        ],
+                                      ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
 
-                      const SizedBox(height: 18),
+                        const SizedBox(height: 18),
+                      ],
 
                       // Rough note label + Use example button
                       Row(
@@ -371,7 +386,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                               color: c.textMuted,
                             ),
                           ),
-                          if (_noteController.text.trim().isEmpty)
+                          if (_isDemo && _noteController.text.trim().isEmpty)
                             GestureDetector(
                               onTap: () {
                                 HapticFeedback.selectionClick();
@@ -422,40 +437,43 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                       const SizedBox(height: 14),
 
                       // Polish button
-                      SizedBox(
-                        height: 42,
-                        child: Material(
-                          color: c.accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
-                          child: InkWell(
+                      Opacity(
+                        opacity: canPolish ? 1.0 : 0.40,
+                        child: SizedBox(
+                          height: 42,
+                          child: Material(
+                            color: c.accent.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(8),
-                            onTap: _handlePolish,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: c.accent.withValues(alpha: 0.40),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    Icons.auto_fix_high_rounded,
-                                    size: 15,
-                                    color: c.accentText,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: canPolish ? _handlePolish : null,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: c.accent.withValues(alpha: 0.40),
                                   ),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    'POLISH INTO EMAIL',
-                                    style: SiftorTypography.mono(
-                                      size: 11,
-                                      weight: FontWeight.w600,
-                                      letterSpacing: 0.85,
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.auto_fix_high_rounded,
+                                      size: 15,
                                       color: c.accentText,
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 7),
+                                    Text(
+                                      'POLISH INTO EMAIL',
+                                      style: SiftorTypography.mono(
+                                        size: 11,
+                                        weight: FontWeight.w600,
+                                        letterSpacing: 0.85,
+                                        color: c.accentText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
