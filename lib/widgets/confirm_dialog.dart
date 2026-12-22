@@ -9,6 +9,7 @@ Future<bool> showSiftorConfirmDialog({
   required String description,
   required String confirmLabel,
   String? preview,
+  IconData icon = Icons.warning_amber_rounded,
   bool isDanger = false,
 }) async {
   final result = await showDialog<bool>(
@@ -20,7 +21,7 @@ Future<bool> showSiftorConfirmDialog({
 
       return Dialog(
         backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 390),
           child: Container(
@@ -44,11 +45,7 @@ Future<bool> showSiftorConfirmDialog({
                       color: toneColor.withValues(alpha: 0.35),
                     ),
                   ),
-                  child: Icon(
-                    Icons.warning_amber_rounded,
-                    color: toneColor,
-                    size: 20,
-                  ),
+                  child: Icon(icon, color: toneColor, size: 20),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -60,42 +57,51 @@ Future<bool> showSiftorConfirmDialog({
                   ),
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  description,
-                  style: SiftorTypography.sans(
-                    size: 13.5,
-                    height: 1.5,
-                    color: c.textMuted,
-                  ),
-                ),
-                if (preview != null) ...[
-                  const SizedBox(height: 14),
-                  Flexible(
-                    child: Container(
-                      width: double.infinity,
-                      constraints: const BoxConstraints(maxHeight: 220),
-                      decoration: BoxDecoration(
-                        color: c.surfaceDeep.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: c.border, width: 1),
-                      ),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          preview,
-                          style: SiftorTypography.sans(
-                            size: 13,
-                            height: 1.5,
-                            color: c.textBody,
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            description,
+                            style: SiftorTypography.sans(
+                              size: 13.5,
+                              height: 1.5,
+                              color: c.textMuted,
+                            ),
                           ),
-                        ),
+                          if (preview != null) ...[
+                            const SizedBox(height: 14),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: c.surfaceDeep.withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: c.border, width: 1),
+                              ),
+                              child: Text(
+                                preview,
+                                style: SiftorTypography.sans(
+                                  size: 13,
+                                  height: 1.5,
+                                  color: c.textBody,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),
-                ],
+                ),
                 const SizedBox(height: 22),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  spacing: 10,
+                  overflowSpacing: 8,
                   children: [
                     OutlinedButton(
                       style: OutlinedButton.styleFrom(
@@ -121,7 +127,6 @@ Future<bool> showSiftorConfirmDialog({
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
                     Material(
                       color: buttonBg,
                       borderRadius: BorderRadius.circular(8),

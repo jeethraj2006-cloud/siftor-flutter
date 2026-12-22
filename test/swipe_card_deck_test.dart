@@ -143,7 +143,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('TRASH'), findsOneWidget);
-    expect(find.text('UNSUB'), findsNothing);
+    // The hint at the bottom also has the word UNSUB, so find the stamp icon.
+    expect(find.byIcon(Icons.block_rounded), findsNothing);
     await tester.pump(const Duration(milliseconds: 200));
   });
 

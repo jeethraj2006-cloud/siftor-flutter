@@ -21,6 +21,7 @@ import '../widgets/saved_later_view.dart';
 import '../widgets/siftor_loading_view.dart';
 import '../widgets/swipe_card_deck.dart';
 import '../widgets/toast_banner.dart';
+import '../widgets/touch_target.dart';
 import '../widgets/voice_reply_sheet.dart';
 
 class SiftorHomeScreen extends StatefulWidget {
@@ -57,7 +58,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   final Set<String> _loadingAttachmentIds = <String>{};
 
   /// Replies that Siftor did not send. They stay in memory only.
-  final Map<String, String> _replyDrafts = <String, String>{};
+  final Map<String, ReplyDraft> _replyDrafts = <String, ReplyDraft>{};
   late final List<ScoredEmail> _freshDemo;
   late final Map<String, ScoredEmail> _demoById;
 
@@ -297,7 +298,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         actionHref: actionHref,
       );
     });
-    final duration = Duration(milliseconds: actionHref != null ? 5500 : 3200);
+    // An error or a button needs more time than a status message.
+    final isLong =
+        canUndo || actionHref != null || tone == ToastTone.unsub;
+    final duration = Duration(milliseconds: isLong ? 5500 : 3200);
     _toastTimer = Timer(duration, () {
       if (mounted) {
         setState(() => _toast = null);
@@ -988,6 +992,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             : action == TriageAction.trash
                 ? 'Move to Trash'
                 : 'Archive & Mute',
+        icon: switch (action) {
+          TriageAction.done => Icons.mark_email_read_outlined,
+          TriageAction.trash => Icons.delete_outline_rounded,
+          _ => Icons.volume_off_outlined,
+        },
         isDanger: action == TriageAction.unsub || action == TriageAction.trash,
       );
       if (!ok || !mounted || session != _session) return;
@@ -1082,7 +1091,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
   }
 
-  void _openVoiceReply(bool autoRecord) {
+  Future<void> _openVoiceReply(bool autoRecord) async {
     final cards = _stackCards;
     if (cards.isEmpty) return;
     final email = cards.first;
@@ -1096,7 +1105,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _showToast('Your reply is on its way', ToastTone.neutral);
       return;
     }
-    showModalBottomSheet<void>(
+    final session = _session;
+    final isSent = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1106,8 +1116,20 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         onSendReply: _handleSendReply,
         signatureName: isDemo ? _demoSignature : _gmailService.displayName,
         initialDraft: _replyDrafts[email.id],
+        onDraftChanged: (draft) {
+          if (session != _session) return;
+          if (draft.note.trim().isEmpty && draft.text.trim().isEmpty) {
+            _replyDrafts.remove(email.id);
+          } else {
+            _replyDrafts[email.id] = draft;
+          }
+        },
       ),
     );
+    // A tap outside the sheet closes it. Tell the user that the text is safe.
+    if (mounted && isSent != true && _replyDrafts.containsKey(email.id)) {
+      _showToast('Draft kept · ${email.senderName}', ToastTone.neutral);
+    }
   }
 
   Future<void> _handleSendReply(ScoredEmail email, String draft) async {
@@ -1122,7 +1144,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       }
       if (_sendingReplyIds.contains(email.id)) return;
       // The reply sheet is closed now. Keep the text until Gmail accepts it.
-      _replyDrafts[email.id] = draft;
+      _replyDrafts[email.id] = (
+        note: _replyDrafts[email.id]?.note ?? '',
+        text: draft,
+      );
       final to = email.item.replyAddress;
       final ok = await showSiftorConfirmDialog(
         context: context,
@@ -1133,6 +1158,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             '${to == email.senderEmail ? '' : 'The sender, ${email.senderEmail}, asks for replies at this different address.\n\n'}'
             'Siftor will send this reply and archive the original message.',
         preview: draft,
+        icon: Icons.outgoing_mail,
         confirmLabel: 'Send Reply',
       );
       if (!ok || !mounted || session != _session) return;
@@ -1162,6 +1188,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       } finally {
         _sendingReplyIds.remove(email.id);
       }
+    } else {
+      _replyDrafts.remove(email.id);
     }
 
     if (!mounted) return;
@@ -1351,9 +1379,29 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
   }
 
+  /// The Back button clears the selection first. Then it shows the stack.
+  void _handleBack() {
+    if (_viewMode == ViewMode.list && _selectedIds.isNotEmpty) {
+      setState(() => _selectedIds = <String>{});
+    } else {
+      _switchView(ViewMode.stack);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      canPop: _viewMode == ViewMode.stack,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: _buildScreen(context),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context) {
     final c = SiftorColors.of(context);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     final stackCards = _stackCards;
     final cleared =
         _archivedEmails.length + _unsubEmails.length + _trashedEmails.length;
@@ -1374,7 +1422,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             ),
       child: Scaffold(
         backgroundColor: c.background,
+        // Each view adds the bottom inset itself, so that a list can scroll
+        // behind the navigation bar.
         body: SafeArea(
+          bottom: false,
           child: Stack(
             children: [
               Column(
@@ -1387,125 +1438,113 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                         bottom: BorderSide(color: c.border, width: 1),
                       ),
                     ),
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    // The controls include their 48 px touch areas, so this
+                    // padding is small.
+                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 5),
                     child: Column(
                       children: [
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Siftor',
-                              style: SiftorTypography.serif(
-                                size: 27,
-                                height: 1.0,
-                                color: c.textPrimary,
+                            Expanded(
+                              child: Text(
+                                'Siftor',
+                                style: SiftorTypography.serif(
+                                  size: 27,
+                                  height: 1.0,
+                                  color: c.textPrimary,
+                                ),
                               ),
                             ),
-                            Row(
-                              children: [
-                                // Saved for Later toggle with count
-                                _HeaderIconButton(
-                                  active: _viewMode == ViewMode.saved,
-                                  activeBorder: c.later.withValues(alpha: 0.45),
-                                  activeBg: c.later.withValues(alpha: 0.14),
-                                  onTap: () => _switchView(
-                                    _viewMode == ViewMode.saved
-                                        ? ViewMode.stack
-                                        : ViewMode.saved,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.schedule_rounded,
-                                        size: 16,
-                                        color: _viewMode == ViewMode.saved
-                                            ? c.laterText
-                                            : c.textMuted,
-                                      ),
-                                      if (_savedForLater.isNotEmpty) ...[
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          '${_savedForLater.length}',
-                                          style: SiftorTypography.mono(
-                                            size: 10.5,
-                                            weight: FontWeight.w600,
-                                            letterSpacing: 0,
-                                            color: c.laterText,
-                                            tabular: true,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                // Light / Dark mode toggle
-                                _HeaderIconButton(
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    widget.onToggleTheme();
-                                  },
-                                  child: Icon(
-                                    widget.isDarkMode
-                                        ? Icons.wb_sunny_outlined
-                                        : Icons.dark_mode_outlined,
-                                    size: 17,
-                                    color: c.textMuted,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                // Zero-Server Privacy & Gmail Settings
-                                _HeaderIconButton(
-                                  active: _sourceMode == DataSourceMode.gmail,
-                                  activeBorder: c.done.withValues(alpha: 0.45),
-                                  activeBg: c.done.withValues(alpha: 0.12),
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    _openPrivacyModal();
-                                  },
-                                  child: Icon(
-                                    Icons.verified_user_outlined,
-                                    size: 17,
-                                    color: _sourceMode == DataSourceMode.gmail
-                                        ? c.doneText
+                            // Saved for Later toggle with count
+                            SiftorIconButton(
+                              label: _savedForLater.isEmpty
+                                  ? 'Saved for later'
+                                  : 'Saved for later, ${_savedForLater.length}',
+                              selected: _viewMode == ViewMode.saved,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 9),
+                              background: _viewMode == ViewMode.saved
+                                  ? c.later.withValues(alpha: 0.14)
+                                  : c.surface,
+                              borderColor: _viewMode == ViewMode.saved
+                                  ? c.later.withValues(alpha: 0.45)
+                                  : c.border,
+                              onTap: () => _switchView(
+                                _viewMode == ViewMode.saved
+                                    ? ViewMode.stack
+                                    : ViewMode.saved,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.schedule_rounded,
+                                    size: 16,
+                                    color: _viewMode == ViewMode.saved
+                                        ? c.laterText
                                         : c.textMuted,
                                   ),
-                                ),
-                              ],
+                                  if (_savedForLater.isNotEmpty) ...[
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '${_savedForLater.length}',
+                                      style: SiftorTypography.mono(
+                                        size: 10.5,
+                                        weight: FontWeight.w600,
+                                        letterSpacing: 0,
+                                        color: c.laterText,
+                                        tabular: true,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            // Light / Dark mode toggle
+                            SiftorIconButton(
+                              label: widget.isDarkMode
+                                  ? 'Use light mode'
+                                  : 'Use dark mode',
+                              background: c.surface,
+                              borderColor: c.border,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.onToggleTheme();
+                              },
+                              child: Icon(
+                                widget.isDarkMode
+                                    ? Icons.wb_sunny_outlined
+                                    : Icons.dark_mode_outlined,
+                                size: 17,
+                                color: c.textMuted,
+                              ),
+                            ),
+                            // Zero-Server Privacy & Gmail Settings
+                            SiftorIconButton(
+                              label: 'Privacy and Gmail settings',
+                              inset: const EdgeInsets.fromLTRB(6, 6, 0, 6),
+                              background: _sourceMode == DataSourceMode.gmail
+                                  ? c.done.withValues(alpha: 0.12)
+                                  : c.surface,
+                              borderColor: _sourceMode == DataSourceMode.gmail
+                                  ? c.done.withValues(alpha: 0.45)
+                                  : c.border,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _openPrivacyModal();
+                              },
+                              child: Icon(
+                                Icons.verified_user_outlined,
+                                size: 17,
+                                color: _sourceMode == DataSourceMode.gmail
+                                    ? c.doneText
+                                    : c.textMuted,
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 10),
                         // Full-width segmented STACK | LIST toggle
-                        Container(
-                          padding: const EdgeInsets.all(2),
-                          decoration: BoxDecoration(
-                            color: c.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: c.border, width: 1),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: _SegmentTab(
-                                  icon: Icons.layers_outlined,
-                                  label: 'STACK',
-                                  active: _viewMode == ViewMode.stack,
-                                  onTap: () => _switchView(ViewMode.stack),
-                                ),
-                              ),
-                              Expanded(
-                                child: _SegmentTab(
-                                  icon: Icons.view_list_outlined,
-                                  label: 'LIST',
-                                  active: _viewMode == ViewMode.list,
-                                  onTap: () => _switchView(ViewMode.list),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        _ViewToggle(mode: _viewMode, onChanged: _switchView),
                       ],
                     ),
                   ),
@@ -1698,12 +1737,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                           : KeyedSubtree(
                                               key: const ValueKey('deck'),
                                               child: Padding(
-                                                padding:
-                                                    const EdgeInsets.fromLTRB(
+                                                padding: EdgeInsets.fromLTRB(
                                                   14,
                                                   14,
                                                   14,
-                                                  16,
+                                                  16 + bottomInset,
                                                 ),
                                                 child: Column(
                                                   children: [
@@ -1718,7 +1756,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                             padding:
                                                                 const EdgeInsets
                                                                     .only(
-                                                              bottom: 18,
+                                                              bottom:
+                                                                  SwipeCardDeck
+                                                                      .peekExtent,
                                                             ),
                                                             child:
                                                                 SwipeCardDeck(
@@ -1792,23 +1832,44 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
               ),
 
               // Floating non-blocking Toast positioned above bottom controls
-              if (_toast != null)
-                Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: showBulkBar
-                      ? 122
-                      : (_viewMode == ViewMode.stack &&
-                              _activeEmails.isNotEmpty)
-                          ? 86
-                          : 18,
-                  child: Center(
-                    child: ToastBanner(
-                      toast: _toast!,
-                      onUndo: _history.isNotEmpty ? _handleUndo : null,
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: bottomInset +
+                    (showBulkBar
+                        ? 122
+                        : (_viewMode == ViewMode.stack &&
+                                _activeEmails.isNotEmpty)
+                            ? 86
+                            : 18),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  reverseDuration: const Duration(milliseconds: 140),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (current, previous) => Stack(
+                    alignment: Alignment.bottomCenter,
+                    children: [...previous, ?current],
+                  ),
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.3),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
                     ),
                   ),
+                  child: _toast == null
+                      ? const SizedBox.shrink()
+                      : ToastBanner(
+                          key: ValueKey(_toast!.id),
+                          toast: _toast!,
+                          onUndo: _history.isNotEmpty ? _handleUndo : null,
+                        ),
                 ),
+              ),
             ],
           ),
         ),
@@ -1817,44 +1878,74 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   }
 }
 
-class _HeaderIconButton extends StatelessWidget {
-  const _HeaderIconButton({
-    required this.child,
-    required this.onTap,
-    this.active = false,
-    this.activeBorder,
-    this.activeBg,
-  });
+/// The STACK and LIST tabs. The Saved view selects no tab.
+class _ViewToggle extends StatelessWidget {
+  const _ViewToggle({required this.mode, required this.onChanged});
 
-  final Widget child;
-  final VoidCallback onTap;
-  final bool active;
-  final Color? activeBorder;
-  final Color? activeBg;
+  final ViewMode mode;
+  final ValueChanged<ViewMode> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
-    return Material(
-      color: active ? (activeBg ?? c.surface) : c.surface,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Container(
-          height: 36,
-          constraints: const BoxConstraints(minWidth: 36),
-          padding: const EdgeInsets.symmetric(horizontal: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: active ? (activeBorder ?? c.accent) : c.border,
-              width: 1,
+    return SizedBox(
+      height: 48,
+      child: Stack(
+        children: [
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 5),
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: c.border, width: 1),
+            ),
+            child: AnimatedOpacity(
+              opacity: mode == ViewMode.saved ? 0 : 1,
+              duration: const Duration(milliseconds: 160),
+              child: AnimatedAlign(
+                alignment: mode == ViewMode.list
+                    ? Alignment.centerRight
+                    : Alignment.centerLeft,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: FractionallySizedBox(
+                  widthFactor: 0.5,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: c.accent,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
             ),
           ),
-          alignment: Alignment.center,
-          child: child,
-        ),
+          Positioned.fill(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _SegmentTab(
+                    icon: Icons.layers_outlined,
+                    label: 'STACK',
+                    active: mode == ViewMode.stack,
+                    onTap: () => onChanged(ViewMode.stack),
+                  ),
+                ),
+                Expanded(
+                  child: _SegmentTab(
+                    icon: Icons.view_list_outlined,
+                    label: 'LIST',
+                    active: mode == ViewMode.list,
+                    onTap: () => onChanged(ViewMode.list),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1876,31 +1967,38 @@ class _SegmentTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
-    final fg = active ? SiftorColors.paperOffWhite : c.textMuted;
-
-    return Material(
-      color: active ? c.accent : Colors.transparent,
-      borderRadius: BorderRadius.circular(6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: onTap,
-        child: SizedBox(
-          height: 32,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 14, color: fg),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: SiftorTypography.mono(
-                  size: 10.5,
-                  weight: FontWeight.w600,
-                  letterSpacing: 0.9,
-                  color: fg,
-                ),
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        selected: active,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InsetInkWell(
+            inset: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
+            borderRadius: BorderRadius.circular(6),
+            onTap: onTap,
+            child: TweenAnimationBuilder<Color?>(
+              tween: ColorTween(
+                end: active ? SiftorColors.paperOffWhite : c.textMuted,
               ),
-            ],
+              duration: const Duration(milliseconds: 180),
+              builder: (_, color, _) => Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 14, color: color),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: SiftorTypography.mono(
+                      size: 10.5,
+                      weight: FontWeight.w600,
+                      letterSpacing: 0.9,
+                      color: color,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

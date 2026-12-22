@@ -6,6 +6,12 @@ import 'package:flutter/services.dart';
 import '../logic/local_reply_polisher.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'sender_avatar.dart';
+import 'touch_target.dart';
+
+/// The text in the reply sheet. [note] is the rough note. [text] is the email
+/// that Siftor sends.
+typedef ReplyDraft = ({String note, String text});
 
 class VoiceReplySheet extends StatefulWidget {
   const VoiceReplySheet({
@@ -15,6 +21,7 @@ class VoiceReplySheet extends StatefulWidget {
     required this.onSendReply,
     this.signatureName,
     this.initialDraft,
+    this.onDraftChanged,
   });
 
   final ScoredEmail email;
@@ -23,7 +30,10 @@ class VoiceReplySheet extends StatefulWidget {
   final String? signatureName;
 
   /// Text of an earlier reply that Siftor did not send.
-  final String? initialDraft;
+  final ReplyDraft? initialDraft;
+
+  /// Reports each change, so that the text stays when the sheet closes.
+  final ValueChanged<ReplyDraft>? onDraftChanged;
 
   @override
   State<VoiceReplySheet> createState() => _VoiceReplySheetState();
@@ -37,6 +47,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
   late final AnimationController _pulseController;
   final TextEditingController _noteController = TextEditingController();
   final TextEditingController _draftController = TextEditingController();
+  final GlobalKey _draftKey = GlobalKey();
   bool _hasPolishedDraft = false;
   bool _justPolished = false;
 
@@ -57,8 +68,9 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     }
     final initialDraft = widget.initialDraft;
     if (initialDraft != null) {
-      _draftController.text = initialDraft;
-      _hasPolishedDraft = true;
+      _noteController.text = initialDraft.note;
+      _draftController.text = initialDraft.text;
+      _hasPolishedDraft = initialDraft.text.isNotEmpty;
     }
     _noteController.addListener(() {
       if (_justPolished) {
@@ -66,9 +78,17 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
       } else {
         setState(() {});
       }
+      _reportDraft();
     });
-    _draftController.addListener(() => setState(() {}));
+    _draftController.addListener(() {
+      setState(() {});
+      _reportDraft();
+    });
   }
+
+  void _reportDraft() => widget.onDraftChanged?.call(
+        (note: _noteController.text, text: _draftController.text),
+      );
 
   @override
   void dispose() {
@@ -136,6 +156,17 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
       _hasPolishedDraft = true;
       _justPolished = true;
     });
+    // The keyboard and a small screen can hide the draft.
+    FocusScope.of(context).unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final draft = _draftKey.currentContext;
+      if (draft == null) return;
+      Scrollable.ensureVisible(
+        draft,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   void _handleSend() {
@@ -144,7 +175,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
         : _polish(_noteController.text);
     if (raw.isEmpty) return;
     HapticFeedback.mediumImpact();
-    Navigator.of(context).pop();
+    Navigator.of(context).pop(true);
     widget.onSendReply(widget.email, raw);
   }
 
@@ -196,24 +227,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                 padding: const EdgeInsets.fromLTRB(20, 8, 12, 14),
                 child: Row(
                   children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: widget.email.avatarColor,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        widget.email.avatarInitials,
-                        style: SiftorTypography.mono(
-                          size: 12,
-                          weight: FontWeight.w600,
-                          letterSpacing: 0.3,
-                          color: SiftorColors.paperOffWhite,
-                        ),
-                      ),
-                    ),
+                    SenderAvatar(email: widget.email),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -243,6 +257,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Close',
                       onPressed: () {
                         HapticFeedback.selectionClick();
                         Navigator.of(context).pop();
@@ -386,23 +401,31 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                           ),
                         ),
 
-                        const SizedBox(height: 18),
+                        const SizedBox(height: 4),
                       ],
 
                       // Rough note label + Use example button
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'ROUGH NOTE',
-                            style: SiftorTypography.mono(
-                              size: 10.5,
-                              letterSpacing: 0.8,
-                              color: c.textMuted,
+                          Padding(
+                            padding: EdgeInsets.only(
+                              top: _isDemo ? 14 : 0,
+                              bottom: 6,
+                            ),
+                            child: Text(
+                              'ROUGH NOTE',
+                              style: SiftorTypography.mono(
+                                size: 10.5,
+                                letterSpacing: 0.8,
+                                color: c.textMuted,
+                              ),
                             ),
                           ),
                           if (_isDemo && _noteController.text.trim().isEmpty)
-                            GestureDetector(
+                            SiftorTextAction(
+                              label: 'USE EXAMPLE',
+                              inset: const EdgeInsets.fromLTRB(12, 14, 0, 6),
                               onTap: () {
                                 HapticFeedback.selectionClick();
                                 setState(() {
@@ -411,22 +434,14 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                                   _justPolished = false;
                                 });
                               },
-                              child: Text(
-                                'USE EXAMPLE',
-                                style: SiftorTypography.mono(
-                                  size: 10.5,
-                                  weight: FontWeight.w600,
-                                  letterSpacing: 0.8,
-                                  color: c.accent,
-                                ),
-                              ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 6),
                       TextField(
                         controller: _noteController,
-                        maxLines: 2,
+                        minLines: 2,
+                        maxLines: 4,
+                        textCapitalization: TextCapitalization.sentences,
                         style:
                             SiftorTypography.sans(size: 14, color: c.textPrimary),
                         decoration: InputDecoration(
@@ -522,8 +537,11 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                         ),
                         const SizedBox(height: 6),
                         TextField(
+                          key: _draftKey,
                           controller: _draftController,
-                          maxLines: 6,
+                          minLines: 6,
+                          maxLines: 12,
+                          textCapitalization: TextCapitalization.sentences,
                           style: SiftorTypography.sans(
                             size: 14,
                             height: 1.5,

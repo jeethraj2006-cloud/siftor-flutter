@@ -10,6 +10,8 @@ import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'link_launcher.dart';
 import 'priority_badge.dart';
+import 'sender_avatar.dart';
+import 'touch_target.dart';
 
 class PendingCardExit {
   const PendingCardExit({
@@ -35,6 +37,9 @@ class SwipeCardDeck extends StatefulWidget {
     this.loadingAttachmentIds = const {},
   });
 
+  /// The next two cards show below the top card. They need this much height.
+  static const double peekExtent = 18;
+
   final List<ScoredEmail> cards;
   final PendingCardExit? pendingExit;
   final void Function(ScoredEmail email, TriageAction action) onSwipeCommit;
@@ -55,6 +60,10 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   static const double _horizontalThreshold = 104.0;
   static const double _downThreshold = 98.0;
 
+  /// Each card is this much lower and smaller than the card in front of it.
+  static const double _peekStep = SwipeCardDeck.peekExtent / 2;
+  static const double _peekShrink = 0.035;
+
   late final AnimationController _animController;
   Animation<Offset>? _offsetAnim;
 
@@ -68,9 +77,11 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   TriageAction? _exitDirection;
   String? _exitingEmailId;
 
+  /// The side where each card left. Undo brings the card back from that side.
+  final Map<String, TriageAction> _exits = {};
+
   // Axis disambiguation so vertical scrolling never fights horizontal/down swipes
   bool _isAxisDown = false;
-  final ScrollController _bodyScrollController = ScrollController();
 
   @override
   void initState() {
@@ -91,7 +102,6 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
   @override
   void dispose() {
     _animController.dispose();
-    _bodyScrollController.dispose();
     super.dispose();
   }
 
@@ -105,15 +115,9 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       _animController.stop();
       _ignoreDrag = _isDragging;
       _resetDragState();
-      if (_bodyScrollController.hasClients) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_bodyScrollController.hasClients) return;
-          for (final pos in _bodyScrollController.positions) {
-            if (pos.hasContentDimensions && pos.pixels != 0) {
-              pos.jumpTo(0);
-            }
-          }
-        });
+      final exit = _exits.remove(newTopId);
+      if (exit != null && widget.cards.any((e) => e.id == oldTopId)) {
+        _animateReturn(exit);
       }
     }
 
@@ -153,18 +157,33 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     _animController.forward(from: 0);
   }
 
-  void _commitAnimatedExit(ScoredEmail email, TriageAction direction) {
-    if (_exitDirection != null) return;
-    HapticFeedback.mediumImpact();
-
+  Offset _exitTarget(TriageAction direction) {
     final size = MediaQuery.sizeOf(context);
-    final target = switch (direction) {
+    return switch (direction) {
       TriageAction.done => Offset(size.width * 1.35, 36),
       TriageAction.later => Offset(-size.width * 1.35, 36),
       TriageAction.unsub => Offset(0, size.height * 0.95),
       TriageAction.trash => Offset(0, size.height * 0.95),
       TriageAction.replied => Offset(size.width * 1.35, 36),
     };
+  }
+
+  void _animateReturn(TriageAction direction) {
+    _animController.duration = const Duration(milliseconds: 320);
+    _offsetAnim = Tween<Offset>(
+      begin: _exitTarget(direction),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic),
+    );
+    _animController.forward(from: 0);
+  }
+
+  void _commitAnimatedExit(ScoredEmail email, TriageAction direction) {
+    if (_exitDirection != null) return;
+    HapticFeedback.mediumImpact();
+
+    final target = _exitTarget(direction);
 
     setState(() {
       _isDragging = false;
@@ -190,6 +209,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       });
       widget.onClearPendingExit();
       if (committedId == email.id) {
+        _exits[email.id] = direction;
         widget.onSwipeCommit(email, direction);
       }
     });
@@ -247,153 +267,172 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     if (widget.cards.isEmpty) return const SizedBox.shrink();
 
     final visible = widget.cards.take(3).toList();
-    final rightProgress = _exitDirection == TriageAction.done
-        ? 1.0
-        : (_dragOffset.dx / _horizontalThreshold).clamp(0.0, 1.0);
-    final leftProgress = _exitDirection == TriageAction.later
-        ? 1.0
-        : (-_dragOffset.dx / _horizontalThreshold).clamp(0.0, 1.0);
-    final downProgress = _exitDirection == TriageAction.unsub
-        ? 1.0
-        : ((_dragOffset.dy - _dragOffset.dx.abs() * 0.4) / _downThreshold)
+    final rightDrag = (_dragOffset.dx / _horizontalThreshold).clamp(0.0, 1.0);
+    final leftDrag = (-_dragOffset.dx / _horizontalThreshold).clamp(0.0, 1.0);
+    final downDrag =
+        ((_dragOffset.dy - _dragOffset.dx.abs() * 0.4) / _downThreshold)
             .clamp(0.0, 1.0);
 
-    final activeDragRatio = math
-        .max(rightProgress, math.max(leftProgress, downProgress))
-        .clamp(0.0, 1.0);
-
-    final exitFade = _exitDirection != null
-        ? (1.0 - _animController.value).clamp(0.0, 1.0)
-        : 1.0;
+    // The cards behind follow the card itself, not the stamp. Thus they do not
+    // jump when a button starts the exit.
+    final lift = math.max(rightDrag, math.max(leftDrag, downDrag));
 
     return Stack(
       clipBehavior: Clip.none,
-      children: List.generate(visible.length, (reversedIndex) {
-        final stackIndex = visible.length - 1 - reversedIndex;
-        final email = visible[stackIndex];
-        final isTop = stackIndex == 0;
+      children: [
+        for (var index = visible.length - 1; index >= 0; index--)
+          _buildCard(
+            visible[index],
+            isTop: index == 0,
+            depth: index == 0 ? 0 : index - lift,
+            rightProgress: _exitDirection == TriageAction.done ? 1 : rightDrag,
+            leftProgress: _exitDirection == TriageAction.later ? 1 : leftDrag,
+            downProgress: _exitDirection == TriageAction.unsub ||
+                    _exitDirection == TriageAction.trash
+                ? 1
+                : downDrag,
+          ),
+      ],
+    );
+  }
 
-        final peekScale = switch (stackIndex) {
-          0 => 1.0,
-          1 => 0.965 + activeDragRatio * 0.035,
-          _ => 0.93 + activeDragRatio * 0.035,
-        };
-        final peekTranslateY = switch (stackIndex) {
-          0 => 0.0,
-          1 => 11.0 - activeDragRatio * 11.0,
-          _ => 22.0 - activeDragRatio * 11.0,
-        };
-        final peekOpacity = switch (stackIndex) {
-          0 => exitFade,
-          1 => 0.8 + activeDragRatio * 0.2,
-          _ => 0.5,
-        };
+  /// [depth] is 0 at the front of the stack and increases toward the back.
+  ///
+  /// The key and the same widgets at each depth keep the state of a card when
+  /// it moves up. The card does not parse its HTML again after each swipe.
+  Widget _buildCard(
+    ScoredEmail email, {
+    required bool isTop,
+    required double depth,
+    required double rightProgress,
+    required double leftProgress,
+    required double downProgress,
+  }) {
+    final rotation = switch (_exitDirection) {
+      _ when !isTop => 0.0,
+      null => _dragOffset.dx * 0.00075,
+      TriageAction.later => -0.26 * _animController.value,
+      TriageAction.unsub || TriageAction.trash => 0.04 * _animController.value,
+      _ => 0.26 * _animController.value,
+    };
 
-        final cardOffset = isTop ? _dragOffset : Offset(0, peekTranslateY);
-        final cardRotation = isTop
-            ? (_exitDirection == TriageAction.done
-                ? 0.26 * _animController.value
-                : _exitDirection == TriageAction.later
-                    ? -0.26 * _animController.value
-                    : _exitDirection == TriageAction.unsub ||
-                            _exitDirection == TriageAction.trash
-                        ? 0.04 * _animController.value
-                        : _dragOffset.dx * 0.00075)
-            : 0.0;
-
-        final card = _EmailCard(
-          key: ValueKey(email.id),
-          email: email,
-          isTop: isTop,
-          rightProgress: isTop ? rightProgress : 0,
-          leftProgress: isTop ? leftProgress : 0,
-          downProgress: isTop ? downProgress : 0,
-          isTrashing: isTop && _exitDirection == TriageAction.trash,
-          bodyScrollController: isTop ? _bodyScrollController : null,
-          onOpenLink: widget.onOpenLink,
-          onToggleStar: isTop && widget.onToggleStar != null
-              ? () => widget.onToggleStar!(email)
-              : null,
-          onTrash: isTop && widget.onTrash != null
-              ? () => widget.onTrash!(email)
-              : null,
-          onOpenAttachment: isTop && widget.onOpenAttachment != null
-              ? (attachment) => widget.onOpenAttachment!(email, attachment)
-              : null,
-          loadingAttachmentIds:
-              isTop ? widget.loadingAttachmentIds : const {},
-          onHeaderVerticalDragStart: isTop
-              ? (_) {
-                  if (_exitDirection != null) return;
-                  _animController.stop();
-                  _ignoreDrag = false;
-                  _isAxisDown = true;
-                }
-              : null,
-          onHeaderVerticalDragUpdate: isTop
-              ? (details) => _updateDrag(details.delta, downAxis: true)
-              : null,
-          onHeaderVerticalDragEnd: isTop
-              ? (details) => _finishDrag(details.velocity, downAxis: true)
-              : null,
-          onHeaderVerticalDragCancel: isTop ? _springBack : null,
-        );
-
-        final transformed = Opacity(
-          opacity: peekOpacity,
-          child: Transform.translate(
-            offset: cardOffset,
-            child: Transform.rotate(
-              angle: cardRotation,
-              child: Transform.scale(
-                scale: peekScale,
-                alignment: Alignment.topCenter,
-                child: card,
+    return Positioned.fill(
+      key: ValueKey(email.id),
+      child: IgnorePointer(
+        ignoring: !isTop,
+        child: ExcludeSemantics(
+          excluding: !isTop,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragStart: isTop
+                ? (_) {
+                    if (_exitDirection != null) return;
+                    _animController.stop();
+                    _ignoreDrag = false;
+                    _isAxisDown = false;
+                  }
+                : null,
+            onHorizontalDragUpdate: isTop
+                ? (details) => _updateDrag(details.delta, downAxis: false)
+                : null,
+            onHorizontalDragEnd: isTop
+                ? (details) => _finishDrag(details.velocity, downAxis: false)
+                : null,
+            onHorizontalDragCancel: isTop
+                ? () {
+                    if (!_isAxisDown && _isDragging) _springBack();
+                  }
+                : null,
+            child: Opacity(
+              opacity: isTop && _exitDirection != null
+                  ? 1.0 - _animController.value
+                  : 1.0,
+              child: Transform.translate(
+                offset: isTop ? _dragOffset : Offset(0, depth * _peekStep),
+                child: Transform.rotate(
+                  angle: rotation,
+                  child: Transform.scale(
+                    scale: 1 - depth * _peekShrink,
+                    alignment: Alignment.bottomCenter,
+                    child: _FadeIn(
+                      child: _EmailCard(
+                        email: email,
+                        isTop: isTop,
+                        depth: depth,
+                        rightProgress: isTop ? rightProgress : 0,
+                        leftProgress: isTop ? leftProgress : 0,
+                        downProgress: isTop ? downProgress : 0,
+                        isTrashing: _exitDirection == TriageAction.trash,
+                        onOpenLink: widget.onOpenLink,
+                        onToggleStar: isTop && widget.onToggleStar != null
+                            ? () => widget.onToggleStar!(email)
+                            : null,
+                        onTrash: isTop && widget.onTrash != null
+                            ? () => widget.onTrash!(email)
+                            : null,
+                        onOpenAttachment: isTop &&
+                                widget.onOpenAttachment != null
+                            ? (attachment) =>
+                                widget.onOpenAttachment!(email, attachment)
+                            : null,
+                        loadingAttachmentIds:
+                            isTop ? widget.loadingAttachmentIds : const {},
+                        onHeaderVerticalDragStart: isTop
+                            ? (_) {
+                                if (_exitDirection != null) return;
+                                _animController.stop();
+                                _ignoreDrag = false;
+                                _isAxisDown = true;
+                              }
+                            : null,
+                        onHeaderVerticalDragUpdate: isTop
+                            ? (details) =>
+                                _updateDrag(details.delta, downAxis: true)
+                            : null,
+                        onHeaderVerticalDragEnd: isTop
+                            ? (details) =>
+                                _finishDrag(details.velocity, downAxis: true)
+                            : null,
+                        onHeaderVerticalDragCancel: isTop ? _springBack : null,
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-        );
+        ),
+      ),
+    );
+  }
+}
 
-        if (!isTop) {
-          return Positioned.fill(
-            child: IgnorePointer(child: transformed),
-          );
-        }
+/// Fades in its child one time, when the child first appears.
+class _FadeIn extends StatelessWidget {
+  const _FadeIn({required this.child});
 
-        return Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragStart: (_) {
-              if (_exitDirection != null) return;
-              _animController.stop();
-              _ignoreDrag = false;
-              _isAxisDown = false;
-            },
-            onHorizontalDragUpdate: (details) =>
-                _updateDrag(details.delta, downAxis: false),
-            onHorizontalDragEnd: (details) =>
-                _finishDrag(details.velocity, downAxis: false),
-            onHorizontalDragCancel: () {
-              if (!_isAxisDown && _isDragging) _springBack();
-            },
-            child: transformed,
-          ),
-        );
-      }),
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 180),
+      builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
+      child: child,
     );
   }
 }
 
 class _EmailCard extends StatelessWidget {
   const _EmailCard({
-    super.key,
     required this.email,
     required this.isTop,
+    required this.depth,
     required this.rightProgress,
     required this.leftProgress,
     required this.downProgress,
     this.isTrashing = false,
-    this.bodyScrollController,
     this.onOpenLink,
     this.onToggleStar,
     this.onTrash,
@@ -407,13 +446,13 @@ class _EmailCard extends StatelessWidget {
 
   final ScoredEmail email;
   final bool isTop;
+  final double depth;
   final double rightProgress;
   final double leftProgress;
   final double downProgress;
 
   /// Trash and Unsub both move the card down, but they have different stamps.
   final bool isTrashing;
-  final ScrollController? bodyScrollController;
   final Future<void> Function(Uri uri)? onOpenLink;
   final VoidCallback? onToggleStar;
   final VoidCallback? onTrash;
@@ -439,8 +478,14 @@ class _EmailCard extends StatelessWidget {
     }
 
     return Container(
+      // A tint shows the depth. A transparent card would show the text of the
+      // card behind it.
+      foregroundDecoration: BoxDecoration(
+        color: c.background.withValues(alpha: depth * 0.2),
+        borderRadius: BorderRadius.circular(12),
+      ),
       decoration: BoxDecoration(
-        color: isTop ? c.surface : c.surfaceAlt,
+        color: c.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: c.border, width: 1),
         boxShadow: isTop
@@ -462,12 +507,23 @@ class _EmailCard extends StatelessWidget {
           children: [
             LayoutBuilder(
               builder: (context, constraints) {
+                // A short screen or large text leaves little room below the
+                // header. Then the full card scrolls, and a drag down on the
+                // header scrolls too. It does not swipe the card.
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14;
+                final isCompact =
+                    constraints.maxHeight < 340 + 160 * (textScale - 1);
+
                 final header = GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onVerticalDragStart: onHeaderVerticalDragStart,
-                  onVerticalDragUpdate: onHeaderVerticalDragUpdate,
-                  onVerticalDragEnd: onHeaderVerticalDragEnd,
-                  onVerticalDragCancel: onHeaderVerticalDragCancel,
+                  onVerticalDragStart:
+                      isCompact ? null : onHeaderVerticalDragStart,
+                  onVerticalDragUpdate:
+                      isCompact ? null : onHeaderVerticalDragUpdate,
+                  onVerticalDragEnd: isCompact ? null : onHeaderVerticalDragEnd,
+                  onVerticalDragCancel:
+                      isCompact ? null : onHeaderVerticalDragCancel,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
                     child: Column(
@@ -476,30 +532,7 @@ class _EmailCard extends StatelessWidget {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: email.avatarColor,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: c.isDark
-                                      ? Colors.white.withValues(alpha: 0.12)
-                                      : Colors.black.withValues(alpha: 0.10),
-                                  width: 1,
-                                ),
-                              ),
-                              child: Text(
-                                email.avatarInitials,
-                                style: SiftorTypography.mono(
-                                  size: 12,
-                                  weight: FontWeight.w600,
-                                  letterSpacing: 0.4,
-                                  color: SiftorColors.paperOffWhite,
-                                ),
-                              ),
-                            ),
+                            SenderAvatar(email: email),
                             const SizedBox(width: 13),
                             Expanded(
                               child: Column(
@@ -549,53 +582,50 @@ class _EmailCard extends StatelessWidget {
                                       color: c.textMuted,
                                     ),
                                   ),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: PriorityBadge(
-                                            priority: email.priority,
+                                  // The height is the same on each card, with or
+                                  // without the buttons. It includes their touch
+                                  // area.
+                                  SizedBox(
+                                    height: 48,
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: PriorityBadge(
+                                              priority: email.priority,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      if (onToggleStar != null)
-                                        _CardHeaderIconButton(
-                                          icon: email.isStarred
-                                              ? Icons.star_rounded
-                                              : Icons.star_outline_rounded,
-                                          color: email.isStarred
-                                              ? c.later
-                                              : c.textMuted,
-                                          tooltip: email.isStarred
-                                              ? 'Remove star'
-                                              : 'Star email',
-                                          onTap: () {
-                                            HapticFeedback.selectionClick();
-                                            onToggleStar!();
-                                          },
-                                        ),
-                                      if (onTrash != null) ...[
-                                        const SizedBox(width: 4),
-                                        _CardHeaderIconButton(
-                                          icon: Icons.delete_outline_rounded,
-                                          color: c.unsubText,
-                                          tooltip: 'Move to Trash',
-                                          onTap: () {
-                                            HapticFeedback.selectionClick();
-                                            onTrash!();
-                                          },
-                                        ),
+                                        if (onToggleStar != null)
+                                          _CardHeaderIconButton(
+                                            icon: email.isStarred
+                                                ? Icons.star_rounded
+                                                : Icons.star_outline_rounded,
+                                            color: email.isStarred
+                                                ? c.later
+                                                : c.textMuted,
+                                            label: email.isStarred
+                                                ? 'Remove star'
+                                                : 'Star email',
+                                            onTap: onToggleStar!,
+                                          ),
+                                        if (onTrash != null)
+                                          _CardHeaderIconButton(
+                                            icon: Icons.delete_outline_rounded,
+                                            color: c.unsubText,
+                                            label: 'Move to Trash',
+                                            onTap: onTrash!,
+                                          ),
                                       ],
-                                    ],
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 2),
                         Text(
                           email.subject,
                           maxLines: 4,
@@ -647,37 +677,37 @@ class _EmailCard extends StatelessWidget {
                     color: c.surface,
                     border: Border(top: BorderSide(color: c.border, width: 1)),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child:
-                            _HintText(text: 'LEFT: LATER', color: c.textMuted),
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child:
-                            _HintText(text: 'DOWN: UNSUB', color: c.textMuted),
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child:
-                            _HintText(text: 'RIGHT: DONE', color: c.textMuted),
-                      ),
-                    ],
+                  // The action bar gives screen readers the same actions.
+                  child: ExcludeSemantics(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const _SwipeHint(
+                          icon: Icons.arrow_back_rounded,
+                          label: 'LATER',
+                        ),
+                        if (!isCompact)
+                          const _SwipeHint(
+                            icon: Icons.arrow_downward_rounded,
+                            label: 'UNSUB',
+                          ),
+                        const _SwipeHint(
+                          icon: Icons.arrow_forward_rounded,
+                          label: 'DONE',
+                          isIconLast: true,
+                        ),
+                      ],
+                    ),
                   ),
                 );
 
-                // On very short viewports, let header + body + footer scroll
-                // together so fractional rounding never triggers a bottom overflow.
-                if (constraints.maxHeight.isFinite &&
-                    constraints.maxHeight < 340) {
+                if (isCompact) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
                         child: SingleChildScrollView(
-                          controller: bodyScrollController,
+                          primary: false,
                           physics: const BouncingScrollPhysics(
                             parent: AlwaysScrollableScrollPhysics(),
                           ),
@@ -699,7 +729,7 @@ class _EmailCard extends StatelessWidget {
                     divider,
                     Expanded(
                       child: SingleChildScrollView(
-                        controller: bodyScrollController,
+                        primary: false,
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
                         ),
@@ -713,73 +743,47 @@ class _EmailCard extends StatelessWidget {
             ),
 
             // Editorial tilted swipe overlay stamps
-            if (isTop && rightProgress > 0.01)
+            if (rightProgress > 0.01)
               Positioned(
                 top: 24,
                 left: 22,
-                child: IgnorePointer(
-                  child: Opacity(
-                    opacity: rightProgress,
-                    child: Transform.rotate(
-                      angle: -0.14,
-                      child: Transform.scale(
-                        scale: 0.92 + rightProgress * 0.08,
-                        child: _SwipeStamp(
-                          label: 'DONE',
-                          icon: Icons.check_rounded,
-                          color: c.done,
-                          bg: c.surface.withValues(alpha: 0.95),
-                        ),
-                      ),
-                    ),
-                  ),
+                child: _SwipeStamp(
+                  label: 'DONE',
+                  icon: Icons.check_rounded,
+                  color: c.done,
+                  progress: rightProgress,
+                  angle: -0.14,
                 ),
               ),
 
-            if (isTop && leftProgress > 0.01)
+            if (leftProgress > 0.01)
               Positioned(
                 top: 24,
                 right: 22,
-                child: IgnorePointer(
-                  child: Opacity(
-                    opacity: leftProgress,
-                    child: Transform.rotate(
-                      angle: 0.14,
-                      child: Transform.scale(
-                        scale: 0.92 + leftProgress * 0.08,
-                        child: _SwipeStamp(
-                          label: 'LATER',
-                          icon: Icons.schedule_rounded,
-                          color: c.later,
-                          bg: c.surface.withValues(alpha: 0.95),
-                        ),
-                      ),
-                    ),
-                  ),
+                child: _SwipeStamp(
+                  label: 'LATER',
+                  icon: Icons.schedule_rounded,
+                  color: c.later,
+                  progress: leftProgress,
+                  angle: 0.14,
                 ),
               ),
 
-            if (isTop && downProgress > 0.01)
+            // This stamp is also at the top. The action bar covers the bottom of
+            // the card when the card moves down.
+            if (downProgress > 0.01)
               Positioned(
-                bottom: 52,
+                top: 24,
                 left: 0,
                 right: 0,
-                child: IgnorePointer(
-                  child: Center(
-                    child: Opacity(
-                      opacity: downProgress,
-                      child: Transform.scale(
-                        scale: 0.92 + downProgress * 0.08,
-                        child: _SwipeStamp(
-                          label: isTrashing ? 'TRASH' : 'UNSUB',
-                          icon: isTrashing
-                              ? Icons.delete_outline_rounded
-                              : Icons.block_rounded,
-                          color: c.unsub,
-                          bg: c.surface.withValues(alpha: 0.95),
-                        ),
-                      ),
-                    ),
+                child: Center(
+                  child: _SwipeStamp(
+                    label: isTrashing ? 'TRASH' : 'UNSUB',
+                    icon: isTrashing
+                        ? Icons.delete_outline_rounded
+                        : Icons.block_rounded,
+                    color: c.unsub,
+                    progress: downProgress,
                   ),
                 ),
               ),
@@ -1268,58 +1272,64 @@ class _CardHeaderIconButton extends StatelessWidget {
   const _CardHeaderIconButton({
     required this.icon,
     required this.color,
-    required this.tooltip,
+    required this.label,
     required this.onTap,
   });
 
   final IconData icon;
   final Color color;
-  final String tooltip;
+  final String label;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final c = SiftorColors.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: onTap,
-          child: Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: c.border, width: 1),
-            ),
-            child: Icon(icon, size: 16, color: color),
-          ),
-        ),
+    return _FadeIn(
+      child: SiftorIconButton(
+        label: label,
+        size: 30,
+        radius: 6,
+        inset: const EdgeInsets.fromLTRB(10, 9, 0, 9),
+        borderColor: SiftorColors.of(context).border,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Icon(icon, size: 16, color: color),
       ),
     );
   }
 }
 
-class _HintText extends StatelessWidget {
-  const _HintText({required this.text, required this.color});
+class _SwipeHint extends StatelessWidget {
+  const _SwipeHint({
+    required this.icon,
+    required this.label,
+    this.isIconLast = false,
+  });
 
-  final String text;
-  final Color color;
+  final IconData icon;
+  final String label;
+  final bool isIconLast;
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: SiftorTypography.mono(
-        size: 9.5,
-        weight: FontWeight.w500,
-        letterSpacing: 0.75,
-        color: color,
-      ),
+    final color = SiftorColors.of(context).textMuted;
+    final arrow = Icon(icon, size: 12, color: color);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!isIconLast) ...[arrow, const SizedBox(width: 5)],
+        Text(
+          label,
+          style: SiftorTypography.mono(
+            size: 9.5,
+            weight: FontWeight.w500,
+            letterSpacing: 0.75,
+            color: color,
+          ),
+        ),
+        if (isIconLast) ...[const SizedBox(width: 5), arrow],
+      ],
     );
   }
 }
@@ -1329,38 +1339,53 @@ class _SwipeStamp extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.color,
-    required this.bg,
+    required this.progress,
+    this.angle = 0,
   });
 
   final String label;
   final IconData icon;
   final Color color;
-  final Color bg;
+
+  /// From 0 to 1. The swipe commits at 1.
+  final double progress;
+  final double angle;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color, width: 2),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: SiftorTypography.mono(
-              size: 13.5,
-              weight: FontWeight.w600,
-              letterSpacing: 1.5,
-              color: color,
+    return IgnorePointer(
+      child: Opacity(
+        opacity: Curves.easeOutCubic.transform(progress),
+        child: Transform.rotate(
+          angle: angle,
+          child: Transform.scale(
+            scale: 0.92 + progress * 0.08,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: SiftorColors.of(context).surface,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: color, width: 2),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 16, color: color),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: SiftorTypography.mono(
+                      size: 13.5,
+                      weight: FontWeight.w600,
+                      letterSpacing: 1.5,
+                      color: color,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

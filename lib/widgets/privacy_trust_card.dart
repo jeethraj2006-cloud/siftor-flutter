@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../config/studio_promos.dart';
 import '../theme/siftor_theme.dart';
+import 'touch_target.dart';
 
 class GoogleLogoMark extends StatelessWidget {
   const GoogleLogoMark({super.key, this.size = 18});
@@ -201,15 +202,17 @@ class PrivacyTrustDialog extends StatelessWidget {
                           size: 22,
                         ),
                       ),
-                      IconButton(
-                        onPressed: isConnectingGmail
+                      SiftorIconButton(
+                        label: 'Close',
+                        size: 24,
+                        inset: const EdgeInsets.fromLTRB(24, 0, 0, 20),
+                        onTap: isConnectingGmail
                             ? null
                             : () {
                                 HapticFeedback.selectionClick();
                                 onDismiss();
                               },
-                        icon: Icon(Icons.close_rounded, color: c.textMuted),
-                        visualDensity: VisualDensity.compact,
+                        child: Icon(Icons.close_rounded, color: c.textMuted),
                       ),
                     ],
                   ),
@@ -515,7 +518,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                     const SizedBox(height: 8),
                     Center(
                       child: Text(
-                        'TOKEN KEPT IN MEMORY ONLY · COM.JEETH.SIFTOR',
+                        'TOKEN KEPT IN MEMORY ONLY',
                         textAlign: TextAlign.center,
                         style: SiftorTypography.mono(
                           size: 9.5,

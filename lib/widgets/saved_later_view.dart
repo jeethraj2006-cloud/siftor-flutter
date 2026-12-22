@@ -5,6 +5,8 @@ import '../config/studio_promos.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'priority_badge.dart';
+import 'sender_avatar.dart';
+import 'touch_target.dart';
 
 class SavedLaterView extends StatelessWidget {
   const SavedLaterView({
@@ -76,7 +78,7 @@ class SavedLaterView extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Swipe left on any email you want to revisit calmly—it will wait right here.',
+                    'Swipe left on any email you want to revisit calmly. It will wait right here.',
                     textAlign: TextAlign.center,
                     style: SiftorTypography.sans(
                       size: 13.5,
@@ -99,24 +101,10 @@ class SavedLaterView extends StatelessWidget {
                           horizontal: 20,
                           vertical: 12,
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.inbox_outlined,
-                              size: 16,
-                              color: SiftorColors.paperOffWhite,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'BACK TO CARD STACK',
-                              style: SiftorTypography.mono(
-                                size: 11,
-                                weight: FontWeight.w600,
-                                color: SiftorColors.paperOffWhite,
-                              ),
-                            ),
-                          ],
+                        child: const SiftorButtonLabel(
+                          icon: Icons.inbox_outlined,
+                          label: 'BACK TO CARD STACK',
+                          color: SiftorColors.paperOffWhite,
                         ),
                       ),
                     ),
@@ -130,7 +118,12 @@ class SavedLaterView extends StatelessWidget {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        32 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         Container(
           padding: const EdgeInsets.only(bottom: 6),
@@ -176,28 +169,13 @@ class SavedLaterView extends StatelessWidget {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: items[i].avatarColor,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            items[i].avatarInitials,
-                            style: SiftorTypography.mono(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              letterSpacing: 0.3,
-                              color: SiftorColors.paperOffWhite,
-                            ),
-                          ),
-                        ),
+                        SenderAvatar(email: items[i], size: 36),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            // The Wrap needs the full width to put the buttons
+                            // on the right.
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,

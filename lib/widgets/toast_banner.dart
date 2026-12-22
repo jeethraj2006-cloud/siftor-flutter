@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'link_launcher.dart';
+import 'touch_target.dart';
 
 class ToastBanner extends StatelessWidget {
   const ToastBanner({
@@ -42,7 +43,7 @@ class ToastBanner extends StatelessWidget {
       color: Colors.transparent,
       child: Container(
         constraints: const BoxConstraints(maxWidth: 420),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: const EdgeInsets.fromLTRB(14, 0, 6, 0),
         decoration: BoxDecoration(
           color: c.toastBg,
           borderRadius: BorderRadius.circular(8),
@@ -62,25 +63,33 @@ class ToastBanner extends StatelessWidget {
               const SizedBox(width: 9),
             ],
             Expanded(
-              child: Text(
-                toast.text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: SiftorTypography.sans(
-                  size: 13,
-                  weight: FontWeight.w500,
-                  color: c.toastText,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    toast.text,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: SiftorTypography.sans(
+                      size: 13,
+                      height: 1.4,
+                      weight: FontWeight.w500,
+                      color: c.toastText,
+                    ),
+                  ),
                 ),
               ),
             ),
             if (hasLink)
-              InkWell(
+              InsetInkWell(
+                inset: const EdgeInsets.symmetric(vertical: 10),
                 borderRadius: BorderRadius.circular(4),
                 onTap: () => _openUnsubLink(context, toast.actionHref!),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
-                    vertical: 4,
+                    vertical: 6,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -104,7 +113,8 @@ class ToastBanner extends StatelessWidget {
                 ),
               ),
             if (toast.canUndo && onUndo != null)
-              InkWell(
+              InsetInkWell(
+                inset: const EdgeInsets.symmetric(vertical: 10),
                 borderRadius: BorderRadius.circular(4),
                 onTap: () {
                   HapticFeedback.selectionClick();
@@ -113,7 +123,7 @@ class ToastBanner extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
-                    vertical: 4,
+                    vertical: 6,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,

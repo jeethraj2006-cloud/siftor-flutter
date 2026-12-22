@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import 'priority_badge.dart';
+import 'sender_avatar.dart';
+import 'touch_target.dart';
 
 class ListViewPanel extends StatefulWidget {
   const ListViewPanel({
@@ -109,6 +111,15 @@ class _ListViewPanelState extends State<ListViewPanel> {
       }
     }
 
+    void toggleAll() {
+      HapticFeedback.selectionClick();
+      if (allSelected) {
+        widget.onClearSelection();
+      } else {
+        widget.onSetSelectedIds(filteredIds);
+      }
+    }
+
     return Stack(
       children: [
         NotificationListener<ScrollNotification>(
@@ -128,11 +139,12 @@ class _ListViewPanelState extends State<ListViewPanel> {
               16,
               16,
               16,
-              visibleSelected.isNotEmpty ? 136 : 32,
+              (visibleSelected.isNotEmpty ? 136 : 32) +
+                  MediaQuery.paddingOf(context).bottom,
             ),
             children: [
             Container(
-              height: 44,
+              constraints: const BoxConstraints(minHeight: 44),
               decoration: BoxDecoration(
                 color: c.surface,
                 borderRadius: BorderRadius.circular(8),
@@ -154,10 +166,15 @@ class _ListViewPanelState extends State<ListViewPanel> {
                     }
                   }
                 },
+                textInputAction: TextInputAction.search,
                 style: SiftorTypography.sans(size: 14, color: c.textPrimary),
                 decoration: InputDecoration(
                   isDense: true,
                   border: InputBorder.none,
+                  prefixIconConstraints:
+                      const BoxConstraints(minWidth: 40, minHeight: 42),
+                  suffixIconConstraints:
+                      const BoxConstraints.tightFor(width: 44, height: 42),
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 11,
@@ -169,6 +186,7 @@ class _ListViewPanelState extends State<ListViewPanel> {
                   ),
                   suffixIcon: widget.searchQuery.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Clear search',
                           icon: Icon(
                             Icons.close_rounded,
                             size: 17,
@@ -188,55 +206,37 @@ class _ListViewPanelState extends State<ListViewPanel> {
               ),
             ),
 
-            if (filtered.isNotEmpty) ...[
-              const SizedBox(height: 14),
+            if (filtered.isNotEmpty)
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Text(
-                      normalized.isNotEmpty
-                          ? '${filtered.length} ${filtered.length == 1 ? 'MATCH' : 'MATCHES'}'
-                          : 'TAP ROW TO TRIAGE · AVATAR SELECTS',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: SiftorTypography.mono(
-                        size: 10,
-                        weight: FontWeight.w500,
-                        letterSpacing: 0.65,
-                        color: c.textMuted,
-                        tabular: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      if (allSelected) {
-                        widget.onClearSelection();
-                      } else {
-                        widget.onSetSelectedIds(filteredIds);
-                      }
-                    },
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      padding: const EdgeInsets.only(top: 18, bottom: 16),
                       child: Text(
-                        allSelected ? 'CLEAR ALL' : 'SELECT ALL',
+                        normalized.isNotEmpty
+                            ? '${filtered.length} ${filtered.length == 1 ? 'MATCH' : 'MATCHES'}'
+                            : 'TAP ROW TO TRIAGE · AVATAR SELECTS',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: SiftorTypography.mono(
-                          size: 10.5,
-                          weight: FontWeight.w600,
-                          letterSpacing: 0.7,
-                          color: c.accent,
+                          size: 10,
+                          weight: FontWeight.w500,
+                          letterSpacing: 0.65,
+                          color: c.textMuted,
+                          tabular: true,
                         ),
                       ),
                     ),
                   ),
+                  SiftorTextAction(
+                    label: allSelected ? 'CLEAR ALL' : 'SELECT ALL',
+                    inset: const EdgeInsets.fromLTRB(12, 18, 0, 16),
+                    onTap: toggleAll,
+                  ),
                 ],
-              ),
-            ],
-
-            const SizedBox(height: 12),
+              )
+            else
+              const SizedBox(height: 12),
 
             if (filtered.isEmpty)
               Container(
@@ -407,156 +407,173 @@ class _ListViewPanelState extends State<ListViewPanel> {
           ),
         ),
 
-        if (visibleSelected.isNotEmpty)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              decoration: BoxDecoration(
-                color: c.surface.withValues(alpha: 0.96),
-                border: Border(top: BorderSide(color: c.border, width: 1)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                widget.onClearSelection();
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: c.textMuted,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${visibleSelected.length} SELECTED',
-                              style: SiftorTypography.mono(
-                                size: 11.5,
-                                weight: FontWeight.w600,
-                                letterSpacing: 0.8,
-                                color: c.textPrimary,
-                                tabular: true,
-                              ),
-                            ),
-                          ],
-                        ),
-                        GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            if (allSelected) {
-                              widget.onClearSelection();
-                            } else {
-                              widget.onSetSelectedIds(filteredIds);
-                            }
-                          },
-                          child: Text(
-                            allSelected ? 'CLEAR' : 'SELECT ALL',
-                            style: SiftorTypography.mono(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              letterSpacing: 0.8,
-                              color: c.accent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _BulkButton(
-                            label: 'DONE',
-                            icon: Icons.check_rounded,
-                            bg: c.isDark ? c.done : const Color(0xFF2E6F4E),
-                            fg: c.isDark
-                                ? const Color(0xFF181715)
-                                : SiftorColors.paperOffWhite,
-                            border: c.done,
-                            onTap: () {
-                              HapticFeedback.mediumImpact();
-                              widget.onBulkAction(
-                                TriageAction.done,
-                                visibleSelected.toList(),
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _BulkButton(
-                            label: 'LATER',
-                            icon: Icons.schedule_rounded,
-                            bg: c.later.withValues(alpha: 0.12),
-                            fg: c.laterText,
-                            border: c.later.withValues(alpha: 0.40),
-                            onTap: () {
-                              HapticFeedback.mediumImpact();
-                              widget.onBulkAction(
-                                TriageAction.later,
-                                visibleSelected.toList(),
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _BulkButton(
-                            label: 'TRASH',
-                            icon: Icons.delete_outline_rounded,
-                            bg: c.unsub.withValues(alpha: 0.12),
-                            fg: c.unsubText,
-                            border: c.unsub.withValues(alpha: 0.40),
-                            onTap: () {
-                              HapticFeedback.mediumImpact();
-                              widget.onBulkAction(
-                                TriageAction.trash,
-                                visibleSelected.toList(),
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _BulkButton(
-                            label: 'UNSUB',
-                            icon: Icons.block_rounded,
-                            bg: c.unsub.withValues(alpha: 0.12),
-                            fg: c.unsubText,
-                            border: c.unsub.withValues(alpha: 0.40),
-                            onTap: () {
-                              HapticFeedback.mediumImpact();
-                              widget.onBulkAction(
-                                TriageAction.unsub,
-                                visibleSelected.toList(),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 1),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
             ),
+            child: visibleSelected.isEmpty
+                ? const SizedBox.shrink()
+                : _BulkBar(
+                    count: visibleSelected.length,
+                    allSelected: allSelected,
+                    onClear: widget.onClearSelection,
+                    onToggleAll: toggleAll,
+                    onAction: (action) =>
+                        widget.onBulkAction(action, visibleSelected.toList()),
+                  ),
           ),
+        ),
       ],
+    );
+  }
+}
+
+class _BulkBar extends StatelessWidget {
+  const _BulkBar({
+    required this.count,
+    required this.allSelected,
+    required this.onClear,
+    required this.onToggleAll,
+    required this.onAction,
+  });
+
+  final int count;
+  final bool allSelected;
+  final VoidCallback onClear;
+  final VoidCallback onToggleAll;
+  final ValueChanged<TriageAction> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+
+    Widget button(
+      TriageAction action,
+      String label,
+      IconData icon, {
+      required Color bg,
+      required Color fg,
+      required Color border,
+    }) =>
+        Expanded(
+          child: _BulkButton(
+            label: label,
+            icon: icon,
+            bg: bg,
+            fg: fg,
+            border: border,
+            onTap: () {
+              HapticFeedback.mediumImpact();
+              onAction(action);
+            },
+          ),
+        );
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(top: BorderSide(color: c.border, width: 1)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                SiftorIconButton(
+                  label: 'Clear selection',
+                  size: 26,
+                  radius: 6,
+                  inset: const EdgeInsets.fromLTRB(0, 9, 6, 9),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    onClear();
+                  },
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: c.textMuted,
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    '$count SELECTED',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SiftorTypography.mono(
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                      letterSpacing: 0.8,
+                      color: c.textPrimary,
+                      tabular: true,
+                    ),
+                  ),
+                ),
+                SiftorTextAction(
+                  label: allSelected ? 'CLEAR' : 'SELECT ALL',
+                  size: 11,
+                  inset: const EdgeInsets.fromLTRB(12, 15, 0, 15),
+                  onTap: onToggleAll,
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                button(
+                  TriageAction.done,
+                  'DONE',
+                  Icons.check_rounded,
+                  bg: c.isDark ? c.done : const Color(0xFF2E6F4E),
+                  fg: c.isDark
+                      ? const Color(0xFF181715)
+                      : SiftorColors.paperOffWhite,
+                  border: c.done,
+                ),
+                const SizedBox(width: 6),
+                button(
+                  TriageAction.later,
+                  'LATER',
+                  Icons.schedule_rounded,
+                  bg: c.later.withValues(alpha: 0.12),
+                  fg: c.laterText,
+                  border: c.later.withValues(alpha: 0.40),
+                ),
+                const SizedBox(width: 6),
+                button(
+                  TriageAction.trash,
+                  'TRASH',
+                  Icons.delete_outline_rounded,
+                  bg: c.unsub.withValues(alpha: 0.12),
+                  fg: c.unsubText,
+                  border: c.unsub.withValues(alpha: 0.40),
+                ),
+                const SizedBox(width: 6),
+                button(
+                  TriageAction.unsub,
+                  'UNSUB',
+                  Icons.block_rounded,
+                  bg: c.unsub.withValues(alpha: 0.12),
+                  fg: c.unsubText,
+                  border: c.unsub.withValues(alpha: 0.40),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -591,41 +608,21 @@ class _ListEmailRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
+          Semantics(
+            button: true,
+            selected: isSelected,
+            label: 'Select ${email.senderName}',
             onTap: onToggleSelect,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 16, 6, 16),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                width: 36,
-                height: 36,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: isSelected ? c.accent : email.avatarColor,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isSelected
-                        ? c.accentHover
-                        : c.isDark
-                            ? Colors.white.withValues(alpha: 0.10)
-                            : Colors.black.withValues(alpha: 0.10),
-                  ),
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: onToggleSelect,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 16, 6, 16),
+                child: SenderAvatar(
+                  email: email,
+                  size: 36,
+                  isSelected: isSelected,
                 ),
-                child: isSelected
-                    ? const Icon(
-                        Icons.check_rounded,
-                        size: 17,
-                        color: SiftorColors.paperOffWhite,
-                      )
-                    : Text(
-                        email.avatarInitials,
-                        style: SiftorTypography.mono(
-                          size: 11,
-                          weight: FontWeight.w600,
-                          letterSpacing: 0.3,
-                          color: SiftorColors.paperOffWhite,
-                        ),
-                      ),
               ),
             ),
           ),
@@ -633,107 +630,100 @@ class _ListEmailRow extends StatelessWidget {
             child: InkWell(
               onTap: onOpen,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(6, 14, 16, 14),
+                // The touch areas of the two buttons fill the rest of the
+                // right and bottom padding.
+                padding: const EdgeInsets.fromLTRB(6, 14, 4, 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            email.senderName,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  email.senderName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: SiftorTypography.sans(
+                                    size: 12,
+                                    weight: FontWeight.w600,
+                                    color: c.textMuted,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                email.timestamp.toUpperCase(),
+                                style: SiftorTypography.mono(
+                                  size: 10.5,
+                                  color: c.textMuted,
+                                  tabular: true,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            email.subject,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SiftorTypography.serif(
+                              size: 21,
+                              height: 1.2,
+                              color: c.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            preview,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: SiftorTypography.sans(
-                              size: 12,
-                              weight: FontWeight.w600,
+                              size: 12.5,
+                              height: 1.4,
                               color: c.textMuted,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          email.timestamp.toUpperCase(),
-                          style: SiftorTypography.mono(
-                            size: 10.5,
-                            color: c.textMuted,
-                            tabular: true,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      email.subject,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: SiftorTypography.serif(
-                        size: 21,
-                        height: 1.2,
-                        color: c.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: SiftorTypography.sans(
-                        size: 12.5,
-                        height: 1.4,
-                        color: c.textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: PriorityBadge(
-                              priority: email.priority,
-                              compact: true,
-                            ),
-                          ),
-                        ),
-                        if (onToggleStar != null)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              onToggleStar!();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.all(4),
-                              child: Icon(
-                                email.isStarred
-                                    ? Icons.star_rounded
-                                    : Icons.star_outline_rounded,
-                                size: 18,
-                                color: email.isStarred ? c.later : c.textMuted,
-                              ),
-                            ),
-                          ),
-                        if (onTrash != null) ...[
-                          const SizedBox(width: 4),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              onTrash!();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.all(4),
-                              child: Icon(
-                                Icons.delete_outline_rounded,
-                                size: 17,
-                                color: c.unsubText,
-                              ),
-                            ),
-                          ),
                         ],
-                      ],
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              heightFactor: 1,
+                              child: PriorityBadge(
+                                priority: email.priority,
+                                compact: true,
+                              ),
+                            ),
+                          ),
+                          if (onToggleStar != null)
+                            _RowIconButton(
+                              icon: email.isStarred
+                                  ? Icons.star_rounded
+                                  : Icons.star_outline_rounded,
+                              color: email.isStarred ? c.later : c.textMuted,
+                              label:
+                                  email.isStarred ? 'Remove star' : 'Star email',
+                              onTap: onToggleStar!,
+                            ),
+                          if (onTrash != null)
+                            _RowIconButton(
+                              icon: Icons.delete_outline_rounded,
+                              color: c.unsubText,
+                              label: 'Move to Trash',
+                              onTap: onTrash!,
+                            ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -742,6 +732,35 @@ class _ListEmailRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RowIconButton extends StatelessWidget {
+  const _RowIconButton({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SiftorIconButton(
+      label: label,
+      size: 26,
+      radius: 6,
+      inset: const EdgeInsets.symmetric(horizontal: 7, vertical: 9),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Icon(icon, size: 18, color: color),
     );
   }
 }
@@ -777,21 +796,26 @@ class _BulkButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: border, width: 1),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: SiftorTypography.mono(
-                  size: 9.5,
-                  weight: FontWeight.w600,
-                  letterSpacing: 0.4,
-                  color: fg,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          alignment: Alignment.center,
+          // Four buttons share the row, so large text must shrink to fit.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              children: [
+                Icon(icon, size: 13, color: fg),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: SiftorTypography.mono(
+                    size: 9.5,
+                    weight: FontWeight.w600,
+                    letterSpacing: 0.4,
+                    color: fg,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

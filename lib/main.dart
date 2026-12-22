@@ -5,38 +5,38 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/home_screen.dart';
 import 'theme/siftor_theme.dart';
 
-void main() {
+const String _keyTheme = 'siftor_theme_v1';
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const SiftorApp());
+  runApp(SiftorApp(initialThemeMode: await _loadThemeMode()));
+}
+
+/// The app needs the saved theme before the first frame. If it loads later, a
+/// light theme starts with a dark flash.
+Future<ThemeMode> _loadThemeMode() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyTheme) == 'light'
+        ? ThemeMode.light
+        : ThemeMode.dark;
+  } catch (_) {
+    // The app must start, even if it cannot read the preferences.
+    return ThemeMode.dark;
+  }
 }
 
 class SiftorApp extends StatefulWidget {
-  const SiftorApp({super.key});
+  const SiftorApp({super.key, this.initialThemeMode = ThemeMode.dark});
+
+  final ThemeMode initialThemeMode;
 
   @override
   State<SiftorApp> createState() => _SiftorAppState();
 }
 
 class _SiftorAppState extends State<SiftorApp> {
-  static const String _keyTheme = 'siftor_theme_v1';
-  ThemeMode _themeMode = ThemeMode.dark;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadTheme();
-  }
-
-  Future<void> _loadTheme() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_keyTheme);
-    if (!mounted) return;
-    if (saved == 'light') {
-      setState(() => _themeMode = ThemeMode.light);
-    } else if (saved == 'dark') {
-      setState(() => _themeMode = ThemeMode.dark);
-    }
-  }
+  late ThemeMode _themeMode = widget.initialThemeMode;
 
   Future<void> _toggleTheme() async {
     final next =
