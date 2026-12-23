@@ -235,6 +235,181 @@ void main() {
         expect(next.messages.single.hasRepliedBefore, isTrue);
       });
     });
+
+    test(
+        'fetchInbox uses metadata format, lazily loads full body once, and merges cache on refresh',
+        () async {
+      final formats = <String?>[];
+      final fullCalls = <String>[];
+      await withGmail((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/profile')) {
+          return _json({'emailAddress': 'me@example.com'});
+        }
+        if (path.endsWith('/messages')) {
+          return _json({
+            'messages': [
+              {'id': 'm1'},
+            ],
+          });
+        }
+        final format = request.url.queryParameters['format'];
+        formats.add(format);
+        if (format == 'full') {
+          fullCalls.add(path.split('/').last);
+          final encoded =
+              base64Url.encode(utf8.encode('Full message body text'));
+          return _json(_message(
+            snippet: 'Short snippet',
+            plainBody: gmail.MessagePartBody(data: encoded),
+          ).toJson());
+        }
+        expect(
+          request.url.queryParametersAll['metadataHeaders'],
+          containsAll(['From', 'Subject', 'Authentication-Results']),
+        );
+        return _json(_message(snippet: 'Short snippet').toJson());
+      }, (service) async {
+        final inbox = await service.fetchInbox();
+        expect(inbox.messages.single.isFullBodyLoaded, isFalse);
+        expect(inbox.messages.single.body, 'Short snippet');
+        expect(formats, ['metadata']);
+
+        // First detail call hits Gmail with format=full.
+        final detail1 = await service.fetchMessageDetail('m1');
+        expect(detail1?.body, 'Full message body text');
+        expect(fullCalls, ['m1']);
+
+        // Repeat detail call returns cached copy without another request.
+        final detail2 = await service.fetchMessageDetail('m1');
+        expect(detail2?.body, 'Full message body text');
+        expect(fullCalls, ['m1']);
+
+        // Refreshing inbox merges the cached full body automatically.
+        final refreshed = await service.fetchInbox();
+        expect(refreshed.messages.single.isFullBodyLoaded, isTrue);
+        expect(refreshed.messages.single.body, 'Full message body text');
+        expect(fullCalls, ['m1']);
+      });
+    });
+
+    test('known contact lookups persist across refreshes and clear on disconnect',
+        () async {
+      var sentLookups = 0;
+      await http.runWithClient(() async {
+        final service = GmailService();
+        expect(await service.trySilentSignIn(), 'me@example.com');
+
+        await service.fetchInbox();
+        await service.fetchInbox();
+        expect(sentLookups, 1);
+
+        await service.disconnect();
+        expect(await service.trySilentSignIn(), 'me@example.com');
+        await service.fetchInbox();
+        expect(sentLookups, 2);
+      }, () => MockClient((request) async {
+            final path = request.url.path;
+            if (path.endsWith('/profile')) {
+              return _json({'emailAddress': 'me@example.com'});
+            }
+            if (path.endsWith('/messages')) {
+              final q = request.url.queryParameters['q']!;
+              if (q.startsWith('in:sent')) {
+                sentLookups++;
+                return _json({
+                  'messages': [
+                    {'id': 'sent1'},
+                  ],
+                });
+              }
+              return _json({
+                'messages': [
+                  {'id': 'm1'},
+                ],
+              });
+            }
+            if (path.endsWith('/sent1')) {
+              return _json({
+                'id': 'sent1',
+                'payload': {
+                  'headers': [
+                    {'name': 'To', 'value': 'sam@example.com'},
+                  ],
+                },
+              });
+            }
+            return _json(_message(
+              auth: 'mx.google.com; dmarc=pass header.from=example.com',
+            ).toJson());
+          }));
+    });
+
+    test('retries 429 and 403 quota errors with 1s/2s/4s exponential backoff',
+        () async {
+      final delays = <Duration>[];
+      var calls = 0;
+      var failAlways = false;
+      await http.runWithClient(() async {
+        final service = GmailService(
+          retryDelay: (d) async => delays.add(d),
+        );
+        expect(await service.trySilentSignIn(), 'me@example.com');
+
+        // Succeeds on attempt 3 after 429 and 403 quota error.
+        await service.markAsRead('m1');
+        expect(calls, 3);
+        expect(delays, const [
+          Duration(seconds: 1),
+          Duration(seconds: 2),
+        ]);
+
+        // Exhausts all retries and throws friendly message (no raw quota text).
+        calls = 0;
+        delays.clear();
+        failAlways = true;
+        await expectLater(
+          service.markAsRead('m1'),
+          throwsA(
+            isA<GmailAuthException>()
+                .having((e) => e.statusCode, 'statusCode', 403)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'Gmail is briefly busy — please try again in a moment.',
+                ),
+          ),
+        );
+        expect(calls, 4);
+        expect(delays, const [
+          Duration(seconds: 1),
+          Duration(seconds: 2),
+          Duration(seconds: 4),
+        ]);
+      }, () => MockClient((request) async {
+            calls++;
+            if (!failAlways) {
+              if (calls == 1) {
+                return _json({
+                  'error': {'code': 429, 'message': 'Too many requests'},
+                }, 429);
+              }
+              if (calls == 3) {
+                return _json({'id': 'm1'});
+              }
+            }
+            return _json({
+              'error': {
+                'code': 403,
+                'message':
+                    "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'",
+                'errors': [
+                  {'reason': 'userRateLimitExceeded'},
+                ],
+              },
+            }, 403);
+          }));
+    });
   });
 
   group('reply text', () {

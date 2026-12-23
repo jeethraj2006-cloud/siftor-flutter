@@ -55,6 +55,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       widget.gmailService ?? GmailService();
   final Set<String> _sendingReplyIds = <String>{};
   final Set<String> _loadingAttachmentIds = <String>{};
+  final Set<String> _loadingBodyIds = <String>{};
 
   /// Replies that Siftor did not send. They stay in memory only.
   final Map<String, String> _replyDrafts = <String, String>{};
@@ -73,6 +74,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static const int _initialPageSize = 18;
   static const int _gmailPageSize = 50;
   static const int _prefetchThreshold = 20;
+  static const int _fullBodyPrefetchCount = 5;
 
   DataSourceMode _sourceMode = DataSourceMode.demo;
   String? _gmailEmail;
@@ -322,7 +324,78 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _session += 1;
     _recheckFirstPage = false;
     _replyDrafts.clear();
+    _loadingBodyIds.clear();
     unawaited(clearAttachmentCache());
+  }
+
+  /// Lazily fetches full MIME bodies/HTML/attachments for only the top few
+  /// cards in the active stack so we stay far below Gmail's per-minute quota.
+  void _prefetchVisibleBodies() {
+    if (_sourceMode != DataSourceMode.gmail || !_gmailService.isConnected) {
+      return;
+    }
+    final candidates = _stackCards
+        .take(_fullBodyPrefetchCount)
+        .where(
+          (e) =>
+              e.source == DataSourceMode.gmail &&
+              e.gmailId != null &&
+              !e.isFullBodyLoaded &&
+              !_loadingBodyIds.contains(e.gmailId),
+        )
+        .toList();
+    if (candidates.isEmpty) return;
+
+    final session = _session;
+    for (final email in candidates) {
+      final gmailId = email.gmailId!;
+      _loadingBodyIds.add(gmailId);
+      unawaited(_loadFullBodyFor(gmailId, session));
+    }
+  }
+
+  Future<void> _loadFullBodyFor(String gmailId, int session) async {
+    try {
+      final detail = await _gmailService.fetchMessageDetail(gmailId);
+      if (!mounted || session != _session || detail == null) return;
+
+      bool needsUpdate(List<ScoredEmail> list) =>
+          list.any((e) => e.gmailId == gmailId && !e.isFullBodyLoaded);
+      if (!needsUpdate(_activeEmails) &&
+          !needsUpdate(_savedForLater) &&
+          !needsUpdate(_archivedEmails) &&
+          !needsUpdate(_unsubEmails) &&
+          !needsUpdate(_trashedEmails)) {
+        return;
+      }
+
+      ScoredEmail merge(ScoredEmail e) {
+        if (e.gmailId != gmailId || e.isFullBodyLoaded) return e;
+        return e.copyWith(
+          item: e.item.copyWith(
+            body: detail.body,
+            bodyHtml: detail.bodyHtml,
+            bodyLinks: detail.bodyLinks,
+            attachments: detail.attachments,
+            isFullBodyLoaded: true,
+          ),
+        );
+      }
+
+      setState(() {
+        _activeEmails = _activeEmails.map(merge).toList();
+        _savedForLater = _savedForLater.map(merge).toList();
+        _archivedEmails = _archivedEmails.map(merge).toList();
+        _unsubEmails = _unsubEmails.map(merge).toList();
+        _trashedEmails = _trashedEmails.map(merge).toList();
+      });
+    } catch (_) {
+      // Keep showing the snippet and allow a retry if the card is revisited.
+    } finally {
+      if (session == _session) {
+        _loadingBodyIds.remove(gmailId);
+      }
+    }
   }
 
   void _reloadDemoInbox() {
@@ -447,6 +520,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       );
       final shouldFillInBackground =
           resp.messages.length >= _initialPageSize && resp.nextPageToken != null;
+      _prefetchVisibleBodies();
       _maybeLoadMoreGmail(force: shouldFillInBackground);
     } on GmailAuthException catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
@@ -553,6 +627,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             _activeEmails = [..._activeEmails, ...sortedNew];
           }
         });
+        if (sortedNew.isNotEmpty) {
+          _prefetchVisibleBodies();
+        }
       }
 
       // Re-check immediately after append if more pages remain and the user
@@ -910,6 +987,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       ];
     });
     _persistDemoStateIfNeeded();
+    _prefetchVisibleBodies();
     _maybeLoadMoreGmail();
 
     if (failed.isNotEmpty) {
@@ -1064,6 +1142,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
     _prefs?.setStringList(_keyMuted, _mutedSenders);
     _persistDemoStateIfNeeded();
+    _prefetchVisibleBodies();
 
     if (failed.isNotEmpty) {
       _showToast(
@@ -1200,6 +1279,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       }
     });
     _persistDemoStateIfNeeded();
+    _prefetchVisibleBodies();
     _maybeLoadMoreGmail();
 
     _showToast(
@@ -1224,6 +1304,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _viewMode = ViewMode.stack;
     });
     _persistDemoStateIfNeeded();
+    _prefetchVisibleBodies();
     _showToast('Moved to Stack · ${email.senderName}', ToastTone.neutral);
   }
 
@@ -1680,6 +1761,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                     _focusedEmailId = email.id;
                                                     _viewMode = ViewMode.stack;
                                                   });
+                                                  _prefetchVisibleBodies();
                                                 },
                                                 onBulkAction: _handleBulkAction,
                                                 onToggleStar: _handleToggleStar,

@@ -26,6 +26,39 @@ const String kInboxQuery = 'in:inbox is:unread';
 
 const String kGmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
 
+/// Headers required for on-device Human-First sorting, DMARC checks,
+/// Reply-To resolution, threading, and unsubscribe links during metadata-first
+/// inbox syncs.
+const List<String> _kMetadataHeaders = [
+  'From',
+  'Subject',
+  'Date',
+  'List-Unsubscribe',
+  'List-Id',
+  'Precedence',
+  'Auto-Submitted',
+  'Authentication-Results',
+  'Reply-To',
+  'Message-ID',
+  'References',
+];
+
+const List<Duration> _kRateLimitBackoff = [
+  Duration(seconds: 1),
+  Duration(seconds: 2),
+  Duration(seconds: 4),
+];
+
+const String _rateLimitedMessage =
+    'Gmail is briefly busy — please try again in a moment.';
+
+typedef ParsedMessageDetail = ({
+  String body,
+  String? bodyHtml,
+  List<EmailBodyLink> bodyLinks,
+  List<EmailAttachment> attachments,
+});
+
 const List<Color> _kAvatarPalette = [
   Color(0xFF2E6F4E), // sage green
   Color(0xFF3F5E7A), // muted slate blue
@@ -88,14 +121,80 @@ class _GoogleAuthHttpClient extends http.BaseClient {
 }
 
 class GmailService {
-  GmailService();
+  GmailService({
+    @visibleForTesting Future<void> Function(Duration)? retryDelay,
+  }) : _retryDelay = retryDelay ?? Future<void>.delayed;
+
+  final Future<void> Function(Duration) _retryDelay;
 
   // Lazily initialized so Web Demo Mode never crashes on missing Web Client ID
   GoogleSignIn? _googleSignIn;
 
-  // Strict in-memory session cache (never written to SharedPreferences or disk)
+  // Strict in-memory session caches (never written to SharedPreferences or disk)
   GoogleSignInAccount? _account;
+  String? _cachedAccountEmail;
   final Map<String, bool> _knownContactCache = <String, bool>{};
+  final Map<String, ParsedMessageDetail> _fullBodyCache =
+      <String, ParsedMessageDetail>{};
+
+  void _clearSessionCaches() {
+    _cachedAccountEmail = null;
+    _knownContactCache.clear();
+    _fullBodyCache.clear();
+  }
+
+  void _ensureAccountCaches(String email) {
+    final normalized = email.toLowerCase();
+    if (_cachedAccountEmail != null && _cachedAccountEmail != normalized) {
+      _knownContactCache.clear();
+      _fullBodyCache.clear();
+    }
+    _cachedAccountEmail = normalized;
+  }
+
+  /// Returns true when Gmail rejected a request due to per-user or project
+  /// rate/quota limits (HTTP 429 or 403 rateLimitExceeded / userRateLimitExceeded
+  /// / "Quota exceeded").
+  @visibleForTesting
+  static bool isRateLimitError(gmail.DetailedApiRequestError err) {
+    if (err.status == 429) return true;
+    if (err.status != 403) return false;
+    final message = (err.message ?? '').toLowerCase();
+    if (message.contains('ratelimitexceeded') ||
+        message.contains('userratelimitexceeded') ||
+        message.contains('quota exceeded')) {
+      return true;
+    }
+    for (final detail in err.errors) {
+      final reason = (detail.reason ?? '').toLowerCase();
+      final detailMsg = (detail.message ?? '').toLowerCase();
+      if (reason == 'ratelimitexceeded' ||
+          reason == 'userratelimitexceeded' ||
+          detailMsg.contains('quota exceeded')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<T> _retryRateLimit<T>(Future<T> Function() run) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        return await run();
+      } on gmail.DetailedApiRequestError catch (err) {
+        if (!isRateLimitError(err)) rethrow;
+        if (attempt >= _kRateLimitBackoff.length) {
+          throw GmailAuthException(
+            _rateLimitedMessage,
+            statusCode: err.status,
+          );
+        }
+        await _retryDelay(_kRateLimitBackoff[attempt]);
+        attempt++;
+      }
+    }
+  }
 
   bool get isConnected => _account != null;
   String? get connectedEmail => _account?.email;
@@ -117,6 +216,7 @@ class GmailService {
       if (account == null) return null;
       await account.authHeaders;
       _account = account;
+      _ensureAccountCaches(account.email);
       return account.email;
     } catch (_) {
       _account = null;
@@ -148,6 +248,7 @@ class GmailService {
       }
       await account.authHeaders;
       _account = account;
+      _ensureAccountCaches(account.email);
       return account.email;
     } on GmailAuthException {
       rethrow;
@@ -160,7 +261,7 @@ class GmailService {
 
   Future<void> disconnect() async {
     _account = null;
-    _knownContactCache.clear();
+    _clearSessionCaches();
     final signInClient = _googleSignIn;
     if (signInClient == null) return;
     try {
@@ -177,38 +278,56 @@ class GmailService {
   Future<T> _withApi<T>(Future<T> Function(gmail.GmailApi api) run) async {
     final account = _account;
     if (account == null) throw _sessionExpired;
-    try {
+    var authRetried = false;
+    var rateLimitAttempt = 0;
+    while (true) {
       try {
         return await _runWithToken(account, run);
       } on gmail.DetailedApiRequestError catch (err) {
-        if (err.status != 401) rethrow;
-        // Android can return an expired token from its cache. Clear the cache
-        // and try one more time. Gmail did not run the rejected request, so this
-        // cannot send a reply twice.
-        try {
-          await account.clearAuthCache();
-        } catch (_) {
-          throw err;
+        if (err.status == 401 && !authRetried) {
+          authRetried = true;
+          // Android can return an expired token from its cache. Clear the cache
+          // and try one more time. Gmail did not run the rejected request, so
+          // this cannot send a reply twice.
+          try {
+            await account.clearAuthCache();
+          } catch (_) {
+            if (identical(_account, account)) {
+              _account = null;
+              _clearSessionCaches();
+            }
+            throw _sessionExpired;
+          }
+          continue;
         }
-        return await _runWithToken(account, run);
-      }
-    } on gmail.DetailedApiRequestError catch (err) {
-      if (err.status == 401) {
-        // Do not sign out an account that the user connected in the meantime.
-        if (identical(_account, account)) {
-          _account = null;
-          _knownContactCache.clear();
+        if (isRateLimitError(err)) {
+          if (rateLimitAttempt < _kRateLimitBackoff.length) {
+            await _retryDelay(_kRateLimitBackoff[rateLimitAttempt]);
+            rateLimitAttempt++;
+            continue;
+          }
+          throw GmailAuthException(
+            _rateLimitedMessage,
+            statusCode: err.status,
+          );
         }
-        throw _sessionExpired;
+        if (err.status == 401) {
+          // Do not sign out an account that the user connected in the meantime.
+          if (identical(_account, account)) {
+            _account = null;
+            _clearSessionCaches();
+          }
+          throw _sessionExpired;
+        }
+        throw GmailAuthException(
+          err.message ?? 'Gmail API error (${err.status}).',
+          statusCode: err.status,
+        );
+      } on http.ClientException {
+        throw const GmailAuthException(
+          'Siftor cannot reach Gmail. Check your internet connection.',
+        );
       }
-      throw GmailAuthException(
-        err.message ?? 'Gmail API error (${err.status}).',
-        statusCode: err.status,
-      );
-    } on http.ClientException {
-      throw const GmailAuthException(
-        'Siftor cannot reach Gmail. Check your internet connection.',
-      );
     }
   }
 
@@ -229,35 +348,37 @@ class GmailService {
     int maxResults = 50,
     String? pageToken,
   }) async {
-    if (pageToken == null) {
-      _knownContactCache.clear();
-    }
     return _withApi((api) async {
       String profileEmail;
       gmail.ListMessagesResponse listResp;
       if (pageToken != null && connectedEmail != null) {
         profileEmail = connectedEmail!;
-        listResp = await api.users.messages.list(
-          'me',
-          q: kInboxQuery,
-          maxResults: maxResults,
-          pageToken: pageToken,
-        );
-      } else {
-        // Fetch profile and message list concurrently to cut a full round-trip.
-        final results = await Future.wait<Object>([
-          api.users.getProfile('me'),
-          api.users.messages.list(
+        listResp = await _retryRateLimit(
+          () => api.users.messages.list(
             'me',
             q: kInboxQuery,
             maxResults: maxResults,
             pageToken: pageToken,
+          ),
+        );
+      } else {
+        // Fetch profile and message list concurrently to cut a full round-trip.
+        final results = await Future.wait<Object>([
+          _retryRateLimit(() => api.users.getProfile('me')),
+          _retryRateLimit(
+            () => api.users.messages.list(
+              'me',
+              q: kInboxQuery,
+              maxResults: maxResults,
+              pageToken: pageToken,
+            ),
           ),
         ]);
         final profile = results[0] as gmail.Profile;
         profileEmail = profile.emailAddress ?? connectedEmail ?? 'Gmail';
         listResp = results[1] as gmail.ListMessagesResponse;
       }
+      _ensureAccountCaches(profileEmail);
       final nextToken =
           (listResp.nextPageToken != null && listResp.nextPageToken!.isNotEmpty)
               ? listResp.nextPageToken
@@ -275,18 +396,34 @@ class GmailService {
         );
       }
 
+      // Metadata-first: fetch only sorting/header fields for the whole batch.
+      // Full HTML bodies and attachments load lazily for visible top cards.
       final fetchedMessages =
-          await runInSmallBatches(ids, (id) => _getMessage(api, id));
+          await runInSmallBatches(ids, (id) => _getMessageMetadata(api, id));
       final rawMessages = fetchedMessages.whereType<gmail.Message>().toList();
       final items = <EmailItem>[];
-      // Parse MIME/HTML in small slices so heavy newsletters never drop frames
+      // Parse metadata in small slices so large batches never drop frames
       // while the user is actively swiping.
       for (var i = 0; i < rawMessages.length; i += 6) {
         if (i > 0) await Future<void>.delayed(Duration.zero);
         final end =
             (i + 6 < rawMessages.length) ? i + 6 : rawMessages.length;
         for (var j = i; j < end; j++) {
-          final mapped = mapMessageToEmailItem(rawMessages[j]);
+          var mapped = mapMessageToEmailItem(
+            rawMessages[j],
+            isFullBody: false,
+          );
+          final cachedDetail =
+              mapped.gmailId != null ? _fullBodyCache[mapped.gmailId!] : null;
+          if (cachedDetail != null) {
+            mapped = mapped.copyWith(
+              body: cachedDetail.body,
+              bodyHtml: cachedDetail.bodyHtml,
+              bodyLinks: cachedDetail.bodyLinks,
+              attachments: cachedDetail.attachments,
+              isFullBodyLoaded: true,
+            );
+          }
           // The Gmail search index can be some seconds behind the labels.
           if (mapped.isUnread) items.add(mapped);
         }
@@ -318,11 +455,43 @@ class GmailService {
     });
   }
 
+  /// Lazily fetches and caches the full MIME body/HTML/attachments for a single
+  /// message (`format: 'full'`). Returns cached data immediately on repeat calls,
+  /// or null if the message was deleted (404).
+  Future<ParsedMessageDetail?> fetchMessageDetail(String gmailId) async {
+    final cached = _fullBodyCache[gmailId];
+    if (cached != null) return cached;
+    final account = _account;
+    final detail = await _withApi((api) async {
+      try {
+        final msg = await api.users.messages.get('me', gmailId, format: 'full');
+        return _extractBodyContent(msg);
+      } on gmail.DetailedApiRequestError catch (err) {
+        if (err.status == 404) return null;
+        rethrow;
+      }
+    });
+    if (detail != null && identical(_account, account)) {
+      _fullBodyCache[gmailId] = detail;
+    }
+    return detail;
+  }
+
   /// Returns null if the message no longer exists. Another mail app can delete
   /// it after Gmail returns the list.
-  Future<gmail.Message?> _getMessage(gmail.GmailApi api, String id) async {
+  Future<gmail.Message?> _getMessageMetadata(
+    gmail.GmailApi api,
+    String id,
+  ) async {
     try {
-      return await api.users.messages.get('me', id, format: 'full');
+      return await _retryRateLimit(
+        () => api.users.messages.get(
+          'me',
+          id,
+          format: 'metadata',
+          metadataHeaders: _kMetadataHeaders,
+        ),
+      );
     } on gmail.DetailedApiRequestError catch (err) {
       if (err.status == 404) return null;
       rethrow;
@@ -836,30 +1005,7 @@ class GmailService {
 
   static const int _maxBodyLength = 3500;
 
-  @visibleForTesting
-  static EmailItem mapMessageToEmailItem(
-    gmail.Message msg, {
-    bool hasRepliedBefore = false,
-  }) {
-    final headers = msg.payload?.headers;
-    final fromHeader = _header(headers, 'From');
-    final subjectHeader = _header(headers, 'Subject');
-    final subject = subjectHeader.isNotEmpty ? subjectHeader : '(No subject)';
-    final unsubHeader = _header(headers, 'List-Unsubscribe');
-    final listIdHeader = _header(headers, 'List-Id');
-    final precedenceHeader = _header(headers, 'Precedence').toLowerCase();
-
-    final sender = _parseSender(fromHeader);
-    final internalMs = int.tryParse(msg.internalDate ?? '');
-    final receivedAt = (internalMs != null && internalMs > 0)
-        ? internalMs
-        : DateTime.now().millisecondsSinceEpoch;
-
-    final hasUnsubHeader = unsubHeader.isNotEmpty;
-    final hasBulkHeader = listIdHeader.isNotEmpty ||
-        precedenceHeader == 'bulk' ||
-        precedenceHeader == 'list';
-
+  static ParsedMessageDetail _extractBodyContent(gmail.Message msg) {
     final plain = _findPartBody(msg.payload, 'text/plain');
     final rawHtml = _findPartBody(msg.payload, 'text/html');
     String body;
@@ -897,6 +1043,41 @@ class GmailService {
       body = '(No preview available)';
     }
 
+    return (
+      body: body,
+      bodyHtml: bodyHtml,
+      bodyLinks: bodyLinks,
+      attachments: extractAttachments(msg.payload),
+    );
+  }
+
+  @visibleForTesting
+  static EmailItem mapMessageToEmailItem(
+    gmail.Message msg, {
+    bool hasRepliedBefore = false,
+    bool isFullBody = true,
+  }) {
+    final headers = msg.payload?.headers;
+    final fromHeader = _header(headers, 'From');
+    final subjectHeader = _header(headers, 'Subject');
+    final subject = subjectHeader.isNotEmpty ? subjectHeader : '(No subject)';
+    final unsubHeader = _header(headers, 'List-Unsubscribe');
+    final listIdHeader = _header(headers, 'List-Id');
+    final precedenceHeader = _header(headers, 'Precedence').toLowerCase();
+
+    final sender = _parseSender(fromHeader);
+    final internalMs = int.tryParse(msg.internalDate ?? '');
+    final receivedAt = (internalMs != null && internalMs > 0)
+        ? internalMs
+        : DateTime.now().millisecondsSinceEpoch;
+
+    final hasUnsubHeader = unsubHeader.isNotEmpty;
+    final hasBulkHeader = listIdHeader.isNotEmpty ||
+        precedenceHeader == 'bulk' ||
+        precedenceHeader == 'list';
+
+    final detail = _extractBodyContent(msg);
+
     final messageIdHeader = _header(headers, 'Message-ID');
     final referencesHeader = _header(headers, 'References');
     final labelIds = msg.labelIds ?? const <String>[];
@@ -915,10 +1096,11 @@ class GmailService {
       timestamp: _formatTimestamp(receivedAt),
       receivedAt: receivedAt,
       subject: subject,
-      body: body,
-      bodyHtml: bodyHtml,
-      bodyLinks: bodyLinks,
-      attachments: extractAttachments(msg.payload),
+      body: detail.body,
+      bodyHtml: detail.bodyHtml,
+      bodyLinks: detail.bodyLinks,
+      attachments: detail.attachments,
+      isFullBodyLoaded: isFullBody,
       isKnownContact: false,
       hasRepliedBefore: hasRepliedBefore,
       isSenderAuthenticated: isSenderAuthenticated(headers, sender.email),
