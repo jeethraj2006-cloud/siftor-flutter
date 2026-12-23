@@ -8,8 +8,8 @@ Future<bool> showSiftorConfirmDialog({
   required String title,
   required String description,
   required String confirmLabel,
+  required IconData icon,
   String? preview,
-  IconData icon = Icons.warning_amber_rounded,
   bool isDanger = false,
 }) async {
   final result = await showDialog<bool>(
@@ -109,6 +109,7 @@ Future<bool> showSiftorConfirmDialog({
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
+                        minimumSize: const Size(0, 44),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 11,
@@ -136,17 +137,22 @@ Future<bool> showSiftorConfirmDialog({
                           HapticFeedback.mediumImpact();
                           Navigator.of(dialogContext).pop(true);
                         },
-                        child: Padding(
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 44),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 11,
                           ),
-                          child: Text(
-                            confirmLabel.toUpperCase(),
-                            style: SiftorTypography.mono(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              color: SiftorColors.paperOffWhite,
+                          child: Center(
+                            widthFactor: 1,
+                            heightFactor: 1,
+                            child: Text(
+                              confirmLabel.toUpperCase(),
+                              style: SiftorTypography.mono(
+                                size: 11,
+                                weight: FontWeight.w600,
+                                color: SiftorColors.paperOffWhite,
+                              ),
                             ),
                           ),
                         ),

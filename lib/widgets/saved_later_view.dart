@@ -30,7 +30,12 @@ class SavedLaterView extends StatelessWidget {
     if (items.isEmpty) {
       return Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            20,
+            20,
+            20 + MediaQuery.paddingOf(context).bottom,
+          ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
             child: Container(
@@ -132,16 +137,18 @@ class SavedLaterView extends StatelessWidget {
             border: Border(bottom: BorderSide(color: c.border, width: 1)),
           ),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'SAVED FOR LATER',
-                style: SiftorTypography.mono(
-                  size: 11,
-                  weight: FontWeight.w600,
-                  color: c.textPrimary,
+              Expanded(
+                child: Text(
+                  'SAVED FOR LATER',
+                  style: SiftorTypography.mono(
+                    size: 11,
+                    weight: FontWeight.w600,
+                    color: c.textPrimary,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '${items.length} ${items.length == 1 ? 'EMAIL' : 'EMAILS'}',
                 style: SiftorTypography.mono(
@@ -164,102 +171,10 @@ class SavedLaterView extends StatelessWidget {
             child: Column(
               children: [
                 for (var i = 0; i < items.length; i++) ...[
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SenderAvatar(email: items[i], size: 36),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            // The Wrap needs the full width to put the buttons
-                            // on the right.
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      items[i].senderName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: SiftorTypography.sans(
-                                        size: 12,
-                                        weight: FontWeight.w600,
-                                        color: c.textMuted,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    items[i].timestamp.toUpperCase(),
-                                    style: SiftorTypography.mono(
-                                      size: 10.5,
-                                      color: c.textMuted,
-                                      tabular: true,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                items[i].subject,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: SiftorTypography.serif(
-                                  size: 21,
-                                  height: 1.2,
-                                  color: c.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                alignment: WrapAlignment.spaceBetween,
-                                children: [
-                                  PriorityBadge(
-                                    priority: items[i].priority,
-                                    compact: true,
-                                  ),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _MiniActionBtn(
-                                        icon: Icons.north_east_rounded,
-                                        label: 'STACK',
-                                        bg: c.surfaceDeep,
-                                        fg: c.textPrimary,
-                                        border: c.border,
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          onMoveToStack(items[i]);
-                                        },
-                                      ),
-                                      const SizedBox(width: 8),
-                                      _MiniActionBtn(
-                                        icon: Icons.check_rounded,
-                                        label: 'DONE',
-                                        bg: c.done.withValues(alpha: 0.12),
-                                        fg: c.doneText,
-                                        border: c.done.withValues(alpha: 0.35),
-                                        onTap: () {
-                                          HapticFeedback.mediumImpact();
-                                          onArchive(items[i]);
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                  _SavedRow(
+                    email: items[i],
+                    onMoveToStack: () => onMoveToStack(items[i]),
+                    onArchive: () => onArchive(items[i]),
                   ),
                   if (i < items.length - 1)
                     Divider(height: 1, thickness: 1, color: c.border),
@@ -298,6 +213,148 @@ class SavedLaterView extends StatelessWidget {
   }
 }
 
+class _SavedRow extends StatelessWidget {
+  const _SavedRow({
+    required this.email,
+    required this.onMoveToStack,
+    required this.onArchive,
+  });
+
+  final ScoredEmail email;
+  final VoidCallback onMoveToStack;
+  final VoidCallback onArchive;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    final badge = Align(
+      alignment: Alignment.centerLeft,
+      heightFactor: 1,
+      child: PriorityBadge(priority: email.priority, compact: true),
+    );
+    final buttons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _MiniActionBtn(
+          icon: Icons.north_east_rounded,
+          label: 'STACK',
+          bg: c.surfaceDeep,
+          fg: c.textPrimary,
+          border: c.border,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onMoveToStack();
+          },
+        ),
+        const SizedBox(width: 8),
+        _MiniActionBtn(
+          icon: Icons.check_rounded,
+          label: 'DONE',
+          bg: c.done.withValues(alpha: 0.12),
+          fg: c.doneText,
+          border: c.done.withValues(alpha: 0.35),
+          onTap: () {
+            HapticFeedback.mediumImpact();
+            onArchive();
+          },
+        ),
+      ],
+    );
+
+    return Padding(
+      // The touch areas of the buttons fill the rest of the bottom padding.
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SenderAvatar(email: email, size: 36),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            email.senderName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SiftorTypography.sans(
+                              size: 12,
+                              weight: FontWeight.w600,
+                              color: c.textMuted,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          email.timestamp.toUpperCase(),
+                          style: SiftorTypography.mono(
+                            size: 10.5,
+                            color: c.textMuted,
+                            tabular: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      email.subject,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: SiftorTypography.serif(
+                        size: 21,
+                        height: 1.2,
+                        color: c.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // The longest badge and the buttons need this width. If there is
+              // less, each row uses two lines, so that the rows look the same.
+              final textScale =
+                  MediaQuery.textScalerOf(context).scale(10) / 10;
+              if (constraints.maxWidth >= 292 + 140 * (textScale - 1)) {
+                return Row(
+                  children: [
+                    Expanded(child: badge),
+                    const SizedBox(width: 8),
+                    buttons,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 6),
+                  badge,
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: buttons,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MiniActionBtn extends StatelessWidget {
   const _MiniActionBtn({
     required this.icon,
@@ -317,34 +374,40 @@ class _MiniActionBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Container(
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
-          decoration: BoxDecoration(
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InsetInkWell(
+            inset: const EdgeInsets.symmetric(vertical: 6),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: border, width: 1),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: SiftorTypography.mono(
-                  size: 10,
-                  weight: FontWeight.w600,
-                  letterSpacing: 0.7,
-                  color: fg,
-                ),
+            onTap: onTap,
+            child: Ink(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: border, width: 1),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 14, color: fg),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: SiftorTypography.mono(
+                      size: 10,
+                      weight: FontWeight.w600,
+                      letterSpacing: 0.7,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

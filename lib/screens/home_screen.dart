@@ -106,6 +106,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   List<HistoryBatch> _history = [];
 
   PendingCardExit? _pendingExit;
+
+  /// The exit that the next frame reverses. See [_slideBack].
+  PendingCardExit? _undoneExit;
   ToastMessage? _toast;
   Timer? _toastTimer;
 
@@ -701,6 +704,13 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static Set<String> _sendersOf(List<ScoredEmail> emails) =>
       emails.map((e) => e.senderEmail.toLowerCase()).toSet();
 
+  /// Tells the deck to slide this card back in. The deck reads the exit in the
+  /// next frame only. If not, the card slides again when the deck opens again.
+  void _slideBack(ScoredEmail email, TriageAction action) {
+    _undoneExit = PendingCardExit(emailId: email.id, direction: action);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _undoneExit = null);
+  }
+
   /// Emails that the user already moved out of the stack.
   Iterable<ScoredEmail> get _triagedEmails => [
         ..._savedForLater,
@@ -885,6 +895,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           ),
         ];
         _removeFromTriaged(failedIds);
+        if (failed.length == 1) _slideBack(failed.first, action);
         _activeEmails = _reinsert(
           _activeEmails,
           defaultPriorityScorer.applyMutedSenders(
@@ -975,29 +986,35 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             action == TriageAction.trash)) {
       final session = _session;
       final senderCount = _sendersOf(batch).length;
+      final emails = batch.length == 1 ? 'email' : 'emails';
+      final senders = senderCount == 1 ? 'sender' : 'senders';
+      final (title, description, confirmLabel, icon) = switch (action) {
+        TriageAction.done => (
+            'Mark ${batch.length} Gmail $emails as read?',
+            'This removes the UNREAD label in your Gmail account while keeping them in your Inbox. You can Undo right afterward.',
+            'Mark as Read',
+            Icons.mark_email_read_outlined,
+          ),
+        TriageAction.trash => (
+            'Move ${batch.length} Gmail $emails to Trash?',
+            'This moves these messages to your Gmail Trash. You can Undo right afterward.',
+            'Move to Trash',
+            Icons.delete_outline_rounded,
+          ),
+        _ => (
+            'Archive ${batch.length} $emails & mute $senderCount $senders?',
+            'This removes the INBOX label from these messages in Gmail. New mail from their senders goes to Low Priority in Siftor. You can unmute a sender in Settings.',
+            'Archive & Mute',
+            Icons.volume_off_outlined,
+          ),
+      };
       final ok = await showSiftorConfirmDialog(
         context: context,
-        title: action == TriageAction.done
-            ? 'Mark ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} as read?'
-            : action == TriageAction.trash
-                ? 'Move ${batch.length} Gmail ${batch.length == 1 ? 'email' : 'emails'} to Trash?'
-                : 'Archive ${batch.length} ${batch.length == 1 ? 'email' : 'emails'} & mute $senderCount ${senderCount == 1 ? 'sender' : 'senders'}?',
-        description: action == TriageAction.done
-            ? 'This removes the UNREAD label in your Gmail account while keeping them in your Inbox. You can Undo right afterward.'
-            : action == TriageAction.trash
-                ? 'This moves these messages to your Gmail Trash. You can Undo right afterward.'
-                : 'This removes the INBOX label from these messages in Gmail. New mail from their senders goes to Low Priority in Siftor. You can unmute a sender in Settings.',
-        confirmLabel: action == TriageAction.done
-            ? 'Mark as Read'
-            : action == TriageAction.trash
-                ? 'Move to Trash'
-                : 'Archive & Mute',
-        icon: switch (action) {
-          TriageAction.done => Icons.mark_email_read_outlined,
-          TriageAction.trash => Icons.delete_outline_rounded,
-          _ => Icons.volume_off_outlined,
-        },
-        isDanger: action == TriageAction.unsub || action == TriageAction.trash,
+        title: title,
+        description: description,
+        confirmLabel: confirmLabel,
+        icon: icon,
+        isDanger: action != TriageAction.done,
       );
       if (!ok || !mounted || session != _session) return;
     }
@@ -1069,6 +1086,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           ..._activeEmails.where((e) => !restoredIds.contains(e.id)),
         ]);
         _focusedEmailId = restored.length == 1 ? restored.first.id : null;
+        // A reply does not swipe the card, so there is no exit to reverse.
+        if (restored.length == 1 && last.action != TriageAction.replied) {
+          _slideBack(restored.first, last.action);
+        }
       }
     });
     _prefs?.setStringList(_keyMuted, _mutedSenders);
@@ -1128,9 +1149,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     );
     // A tap outside the sheet closes it. Tell the user that the text is safe.
     if (mounted && isSent != true && _replyDrafts.containsKey(email.id)) {
-      _showToast('Draft kept · ${email.senderName}', ToastTone.neutral);
+      _showDraftKept(email);
     }
   }
+
+  void _showDraftKept(ScoredEmail email) =>
+      _showToast('Draft kept · ${email.senderName}', ToastTone.neutral);
 
   Future<void> _handleSendReply(ScoredEmail email, String draft) async {
     final isLive = email.source == DataSourceMode.gmail;
@@ -1161,7 +1185,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         icon: Icons.outgoing_mail,
         confirmLabel: 'Send Reply',
       );
-      if (!ok || !mounted || session != _session) return;
+      if (!mounted || session != _session) return;
+      if (!ok) {
+        _showDraftKept(email);
+        return;
+      }
       _sendingReplyIds.add(email.id);
       try {
         await _gmailService.sendReply(
@@ -1456,90 +1484,46 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                               ),
                             ),
                             // Saved for Later toggle with count
-                            SiftorIconButton(
-                              label: _savedForLater.isEmpty
+                            _HeaderButton(
+                              tooltip: _savedForLater.isEmpty
                                   ? 'Saved for later'
                                   : 'Saved for later, ${_savedForLater.length}',
-                              selected: _viewMode == ViewMode.saved,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 9),
-                              background: _viewMode == ViewMode.saved
-                                  ? c.later.withValues(alpha: 0.14)
-                                  : c.surface,
-                              borderColor: _viewMode == ViewMode.saved
-                                  ? c.later.withValues(alpha: 0.45)
-                                  : c.border,
+                              icon: Icons.schedule_rounded,
+                              count: _savedForLater.length,
+                              active: _viewMode == ViewMode.saved
+                                  ? (tint: c.later, icon: c.laterText)
+                                  : null,
                               onTap: () => _switchView(
                                 _viewMode == ViewMode.saved
                                     ? ViewMode.stack
                                     : ViewMode.saved,
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.schedule_rounded,
-                                    size: 16,
-                                    color: _viewMode == ViewMode.saved
-                                        ? c.laterText
-                                        : c.textMuted,
-                                  ),
-                                  if (_savedForLater.isNotEmpty) ...[
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      '${_savedForLater.length}',
-                                      style: SiftorTypography.mono(
-                                        size: 10.5,
-                                        weight: FontWeight.w600,
-                                        letterSpacing: 0,
-                                        color: c.laterText,
-                                        tabular: true,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
                             ),
                             // Light / Dark mode toggle
-                            SiftorIconButton(
-                              label: widget.isDarkMode
+                            _HeaderButton(
+                              tooltip: widget.isDarkMode
                                   ? 'Use light mode'
                                   : 'Use dark mode',
-                              background: c.surface,
-                              borderColor: c.border,
+                              icon: widget.isDarkMode
+                                  ? Icons.wb_sunny_outlined
+                                  : Icons.dark_mode_outlined,
                               onTap: () {
                                 HapticFeedback.selectionClick();
                                 widget.onToggleTheme();
                               },
-                              child: Icon(
-                                widget.isDarkMode
-                                    ? Icons.wb_sunny_outlined
-                                    : Icons.dark_mode_outlined,
-                                size: 17,
-                                color: c.textMuted,
-                              ),
                             ),
                             // Zero-Server Privacy & Gmail Settings
-                            SiftorIconButton(
-                              label: 'Privacy and Gmail settings',
-                              inset: const EdgeInsets.fromLTRB(6, 6, 0, 6),
-                              background: _sourceMode == DataSourceMode.gmail
-                                  ? c.done.withValues(alpha: 0.12)
-                                  : c.surface,
-                              borderColor: _sourceMode == DataSourceMode.gmail
-                                  ? c.done.withValues(alpha: 0.45)
-                                  : c.border,
+                            _HeaderButton(
+                              tooltip: 'Privacy and Gmail settings',
+                              icon: Icons.verified_user_outlined,
+                              isLast: true,
+                              active: _sourceMode == DataSourceMode.gmail
+                                  ? (tint: c.done, icon: c.doneText)
+                                  : null,
                               onTap: () {
                                 HapticFeedback.selectionClick();
                                 _openPrivacyModal();
                               },
-                              child: Icon(
-                                Icons.verified_user_outlined,
-                                size: 17,
-                                color: _sourceMode == DataSourceMode.gmail
-                                    ? c.doneText
-                                    : c.textMuted,
-                              ),
                             ),
                           ],
                         ),
@@ -1765,6 +1749,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                               cards: stackCards,
                                                               pendingExit:
                                                                   _pendingExit,
+                                                              undoneExit:
+                                                                  _undoneExit,
                                                               onToggleStar:
                                                                   _handleToggleStar,
                                                               onTrash: (_) =>
@@ -1873,6 +1859,62 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _HeaderButton extends StatelessWidget {
+  const _HeaderButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.active,
+    this.count = 0,
+    this.isLast = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  /// The colors of the active state, or null if the button is not active.
+  final ({Color tint, Color icon})? active;
+  final int count;
+
+  /// The last button has no touch area on its right, so that its box aligns
+  /// with the view below it.
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    return SiftorIconButton(
+      tooltip: tooltip,
+      selected: active != null,
+      inset: EdgeInsets.fromLTRB(6, 6, isLast ? 0 : 6, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      background: active?.tint.withValues(alpha: 0.13) ?? c.surface,
+      borderColor: active?.tint.withValues(alpha: 0.45) ?? c.border,
+      onTap: onTap,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 17, color: active?.icon ?? c.textMuted),
+          if (count > 0) ...[
+            const SizedBox(width: 5),
+            Text(
+              '$count',
+              style: SiftorTypography.mono(
+                size: 10.5,
+                weight: FontWeight.w600,
+                letterSpacing: 0,
+                color: c.laterText,
+                tabular: true,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

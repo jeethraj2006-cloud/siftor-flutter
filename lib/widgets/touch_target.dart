@@ -28,7 +28,7 @@ class InsetInkWell extends InkResponse {
 class SiftorIconButton extends StatelessWidget {
   const SiftorIconButton({
     super.key,
-    required this.label,
+    required this.tooltip,
     required this.onTap,
     required this.child,
     this.size = 36,
@@ -40,8 +40,8 @@ class SiftorIconButton extends StatelessWidget {
     this.selected,
   });
 
-  /// The tooltip. A screen reader also reads this text.
-  final String label;
+  /// A screen reader also reads this text.
+  final String tooltip;
   final VoidCallback? onTap;
   final Widget child;
 
@@ -58,7 +58,7 @@ class SiftorIconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final shape = BorderRadius.circular(radius);
     return Tooltip(
-      message: label,
+      message: tooltip,
       child: Semantics(
         button: true,
         selected: selected,
@@ -98,8 +98,8 @@ class SiftorTextAction extends StatelessWidget {
     super.key,
     required this.label,
     required this.onTap,
+    required this.inset,
     this.size = 10.5,
-    this.inset = const EdgeInsets.symmetric(vertical: 14),
   });
 
   final String label;

@@ -27,7 +27,7 @@ Future<ThemeMode> _loadThemeMode() async {
 }
 
 class SiftorApp extends StatefulWidget {
-  const SiftorApp({super.key, this.initialThemeMode = ThemeMode.dark});
+  const SiftorApp({super.key, required this.initialThemeMode});
 
   final ThemeMode initialThemeMode;
 

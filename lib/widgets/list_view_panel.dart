@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'email_icon_actions.dart';
 import 'priority_badge.dart';
 import 'sender_avatar.dart';
 import 'touch_target.dart';
@@ -125,8 +126,13 @@ class _ListViewPanelState extends State<ListViewPanel> {
         NotificationListener<ScrollNotification>(
           onNotification: (notification) {
             // The search field also sends scroll notifications. Use only the
-            // notifications of the list, which have a depth of 0.
+            // notifications of the list, which have a depth of 0. The start and
+            // the end of a scroll can arrive during a layout, and a load cannot
+            // start then.
+            final isMove = notification is ScrollUpdateNotification ||
+                notification is OverscrollNotification;
             if (widget.onNearBottom != null &&
+                isMove &&
                 notification.depth == 0 &&
                 notification.metrics.pixels >=
                     notification.metrics.maxScrollExtent - 400) {
@@ -314,15 +320,16 @@ class _ListViewPanelState extends State<ListViewPanel> {
                     ),
                   ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        '0${group.$1} / ${group.$2.toUpperCase()}',
-                        style: SiftorTypography.mono(
-                          size: 11,
-                          weight: FontWeight.w600,
-                          letterSpacing: 0.85,
-                          color: c.textPrimary,
+                      Expanded(
+                        child: Text(
+                          '0${group.$1} / ${group.$2.toUpperCase()}',
+                          style: SiftorTypography.mono(
+                            size: 11,
+                            weight: FontWeight.w600,
+                            letterSpacing: 0.85,
+                            color: c.textPrimary,
+                          ),
                         ),
                       ),
                       Text(
@@ -391,13 +398,15 @@ class _ListViewPanelState extends State<ListViewPanel> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Text(
-                      'LOADING MORE FROM GMAIL...',
-                      style: SiftorTypography.mono(
-                        size: 10,
-                        weight: FontWeight.w500,
-                        letterSpacing: 0.8,
-                        color: c.textMuted,
+                    Flexible(
+                      child: Text(
+                        'LOADING MORE FROM GMAIL...',
+                        style: SiftorTypography.mono(
+                          size: 10,
+                          weight: FontWeight.w500,
+                          letterSpacing: 0.8,
+                          color: c.textMuted,
+                        ),
                       ),
                     ),
                   ],
@@ -481,7 +490,7 @@ class _BulkBar extends StatelessWidget {
         );
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      padding: const EdgeInsets.fromLTRB(4, 0, 16, 14),
       decoration: BoxDecoration(
         color: c.surface,
         border: Border(top: BorderSide(color: c.border, width: 1)),
@@ -494,10 +503,10 @@ class _BulkBar extends StatelessWidget {
             Row(
               children: [
                 SiftorIconButton(
-                  label: 'Clear selection',
+                  tooltip: 'Clear selection',
                   size: 26,
                   radius: 6,
-                  inset: const EdgeInsets.fromLTRB(0, 9, 6, 9),
+                  inset: const EdgeInsets.fromLTRB(12, 9, 6, 9),
                   onTap: () {
                     HapticFeedback.selectionClick();
                     onClear();
@@ -532,13 +541,14 @@ class _BulkBar extends StatelessWidget {
             ),
             Row(
               children: [
+                const SizedBox(width: 12),
                 button(
                   TriageAction.done,
                   'DONE',
                   Icons.check_rounded,
-                  bg: c.isDark ? c.done : const Color(0xFF2E6F4E),
+                  bg: c.done,
                   fg: c.isDark
-                      ? const Color(0xFF181715)
+                      ? SiftorColors.light.textPrimary
                       : SiftorColors.paperOffWhite,
                   border: c.done,
                 ),
@@ -705,23 +715,12 @@ class _ListEmailRow extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (onToggleStar != null)
-                            _RowIconButton(
-                              icon: email.isStarred
-                                  ? Icons.star_rounded
-                                  : Icons.star_outline_rounded,
-                              color: email.isStarred ? c.later : c.textMuted,
-                              label:
-                                  email.isStarred ? 'Remove star' : 'Star email',
-                              onTap: onToggleStar!,
-                            ),
-                          if (onTrash != null)
-                            _RowIconButton(
-                              icon: Icons.delete_outline_rounded,
-                              color: c.unsubText,
-                              label: 'Move to Trash',
-                              onTap: onTrash!,
-                            ),
+                          EmailIconActions(
+                            isStarred: email.isStarred,
+                            onToggleStar: onToggleStar,
+                            onTrash: onTrash,
+                            isBoxed: false,
+                          ),
                         ],
                       ),
                     ),
@@ -732,35 +731,6 @@ class _ListEmailRow extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _RowIconButton extends StatelessWidget {
-  const _RowIconButton({
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return SiftorIconButton(
-      label: label,
-      size: 26,
-      radius: 6,
-      inset: const EdgeInsets.symmetric(horizontal: 7, vertical: 9),
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Icon(icon, size: 18, color: color),
     );
   }
 }

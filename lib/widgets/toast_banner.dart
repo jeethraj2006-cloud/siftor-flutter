@@ -39,6 +39,62 @@ class ToastBanner extends StatelessWidget {
         RegExp(r'^(https://|mailto:)', caseSensitive: false)
             .hasMatch(toast.actionHref!);
 
+    final hasUndo = toast.canUndo && onUndo != null;
+
+    final message = Row(
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: 16, color: iconColor),
+          const SizedBox(width: 9),
+        ],
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                toast.text,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: SiftorTypography.sans(
+                  size: 13,
+                  height: 1.4,
+                  weight: FontWeight.w500,
+                  color: c.toastText,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    final buttons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hasLink)
+          _ToastButton(
+            label: toast.actionLabel!.toUpperCase(),
+            icon: Icons.open_in_new_rounded,
+            isIconLast: true,
+            color: const Color(0xFFE07868),
+            onTap: () => _openUnsubLink(context, toast.actionHref!),
+          ),
+        if (hasUndo)
+          _ToastButton(
+            label: 'UNDO',
+            icon: Icons.undo_rounded,
+            color: const Color(0xFFE05A2B),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              onUndo!();
+            },
+          ),
+      ],
+    );
+    // Large text leaves no room for the message next to the buttons.
+    final isStacked = (hasLink || hasUndo) &&
+        MediaQuery.textScalerOf(context).scale(13) / 13 > 1.3;
+
     return Material(
       color: Colors.transparent,
       child: Container(
@@ -56,97 +112,61 @@ class ToastBanner extends StatelessWidget {
             ),
           ],
         ),
-        child: Row(
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16, color: iconColor),
-              const SizedBox(width: 9),
-            ],
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    toast.text,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: SiftorTypography.sans(
-                      size: 13,
-                      height: 1.4,
-                      weight: FontWeight.w500,
-                      color: c.toastText,
-                    ),
+        child: isStacked
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [message, buttons],
+              )
+            : Row(children: [Expanded(child: message), buttons]),
+      ),
+    );
+  }
+}
+
+class _ToastButton extends StatelessWidget {
+  const _ToastButton({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+    this.isIconLast = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  final bool isIconLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final mark = Icon(icon, size: 13, color: color);
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: InsetInkWell(
+          inset: const EdgeInsets.symmetric(vertical: 9),
+          borderRadius: BorderRadius.circular(4),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!isIconLast) ...[mark, const SizedBox(width: 4)],
+                Text(
+                  label,
+                  style: SiftorTypography.mono(
+                    size: 10.5,
+                    weight: FontWeight.w600,
+                    color: color,
                   ),
                 ),
-              ),
+                if (isIconLast) ...[const SizedBox(width: 4), mark],
+              ],
             ),
-            if (hasLink)
-              InsetInkWell(
-                inset: const EdgeInsets.symmetric(vertical: 10),
-                borderRadius: BorderRadius.circular(4),
-                onTap: () => _openUnsubLink(context, toast.actionHref!),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        toast.actionLabel!.toUpperCase(),
-                        style: SiftorTypography.mono(
-                          size: 10,
-                          weight: FontWeight.w600,
-                          color: const Color(0xFFE07868),
-                        ),
-                      ),
-                      const SizedBox(width: 3),
-                      const Icon(
-                        Icons.open_in_new_rounded,
-                        size: 11,
-                        color: Color(0xFFE07868),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            if (toast.canUndo && onUndo != null)
-              InsetInkWell(
-                inset: const EdgeInsets.symmetric(vertical: 10),
-                borderRadius: BorderRadius.circular(4),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onUndo!();
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.undo_rounded,
-                        size: 13,
-                        color: Color(0xFFE05A2B),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'UNDO',
-                        style: SiftorTypography.mono(
-                          size: 10.5,
-                          weight: FontWeight.w600,
-                          color: const Color(0xFFE05A2B),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
