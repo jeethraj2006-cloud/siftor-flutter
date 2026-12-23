@@ -70,6 +70,7 @@ flutter:
 
   assets:
     - assets/icon/siftor_icon.png
+    - assets/icon/siftor_logo_splash.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

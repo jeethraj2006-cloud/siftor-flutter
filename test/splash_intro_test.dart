@@ -18,10 +18,14 @@ void main() {
       ),
     );
 
-    // Covers the full screen during Draw In (~250ms).
+    // Covers the full screen during Enter (~250ms) using the exact logo asset.
     await tester.pump(const Duration(milliseconds: 250));
     expect(finished, 0);
-    expect(find.byType(CustomPaint), findsWidgets);
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(
+      (image.image as AssetImage).assetName,
+      SiftorSplashIntro.logoAssetPath,
+    );
 
     // Still holding centered during Hold (~1000ms).
     await tester.pump(const Duration(milliseconds: 750));
