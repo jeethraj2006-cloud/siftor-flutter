@@ -6,7 +6,7 @@ import 'package:siftor_flutter/widgets/siftor_splash_intro.dart';
 
 void main() {
   testWidgets(
-      'SiftorSplashIntro plays draw-in, hold, draw-out and disposes cleanly',
+      'SiftorSplashIntro waits for precache + first frame, plays 3 phases, and disposes cleanly',
       (tester) async {
     var finished = 0;
 
@@ -18,8 +18,15 @@ void main() {
       ),
     );
 
-    // Covers the full screen during Enter (~250ms) using the exact logo asset.
-    await tester.pump(const Duration(milliseconds: 250));
+    // Let the PNG precache decode finish in real async, then fire the
+    // post-frame callback that starts the AnimationController.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    // Enter (~650ms) uses the exact logo asset.
+    await tester.pump(const Duration(milliseconds: 300));
     expect(finished, 0);
     final image = tester.widget<Image>(find.byType(Image));
     expect(
@@ -27,16 +34,16 @@ void main() {
       SiftorSplashIntro.logoAssetPath,
     );
 
-    // Still holding centered during Hold (~1000ms).
-    await tester.pump(const Duration(milliseconds: 750));
-    expect(finished, 0);
-
-    // Still erasing/fading during Draw Out (~1800ms).
+    // Hold (~900ms) centered on screen.
     await tester.pump(const Duration(milliseconds: 800));
     expect(finished, 0);
 
-    // Completes right after 2000ms and invokes onFinished exactly once.
-    await tester.pump(const Duration(milliseconds: 300));
+    // Exit (~550ms) still running at ~1900ms.
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(finished, 0);
+
+    // Completes right after 2100ms and invokes onFinished exactly once.
+    await tester.pump(const Duration(milliseconds: 400));
     expect(finished, 1);
 
     // Unmounts with zero exceptions or leaked AnimationControllers.
