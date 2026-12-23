@@ -83,13 +83,17 @@ class PriorityBadge extends StatelessWidget {
         children: [
           Icon(icon, size: 12, color: fg),
           const SizedBox(width: 5),
-          Text(
-            priority.label.toUpperCase(),
-            style: SiftorTypography.mono(
-              size: compact ? 10 : 10.5,
-              weight: FontWeight.w500,
-              letterSpacing: 0.85,
-              color: fg,
+          Flexible(
+            child: Text(
+              priority.label.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: SiftorTypography.mono(
+                size: compact ? 10 : 10.5,
+                weight: FontWeight.w500,
+                letterSpacing: 0.85,
+                color: fg,
+              ),
             ),
           ),
         ],

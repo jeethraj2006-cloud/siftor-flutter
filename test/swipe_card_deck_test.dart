@@ -30,8 +30,10 @@ ScoredEmail _email({
 Future<List<TriageAction>> _pumpDeck(
   WidgetTester tester,
   ScoredEmail email, {
+  List<ScoredEmail> behind = const [],
   double height = 700,
   PendingCardExit? pendingExit,
+  PendingCardExit? undoneExit,
   List<TriageAction>? log,
 }) async {
   final swiped = log ?? <TriageAction>[];
@@ -45,8 +47,9 @@ Future<List<TriageAction>> _pumpDeck(
             width: 390,
             height: height,
             child: SwipeCardDeck(
-              cards: [email],
+              cards: [email, ...behind],
               pendingExit: pendingExit,
+              undoneExit: undoneExit,
               onSwipeCommit: (_, action) => swiped.add(action),
               onClearPendingExit: () {},
             ),
@@ -84,6 +87,25 @@ Future<void> _dragThenRelease(
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
+
+/// The visible area of a card. The clip is inside all of its transforms.
+Rect _cardRect(WidgetTester tester, ScoredEmail email) => tester.getRect(
+      find
+          .descendant(
+            of: find.byKey(ValueKey(email.id)),
+            matching: find.byType(ClipRRect),
+          )
+          .first,
+    );
+
+Iterable<double> _opacities(WidgetTester tester) => tester
+    .widgetList<Opacity>(
+      find.descendant(
+        of: find.byType(SwipeCardDeck),
+        matching: find.byType(Opacity),
+      ),
+    )
+    .map((o) => o.opacity);
 
 void main() {
   const left = Offset(-1, 0), right = Offset(1, 0);
@@ -143,7 +165,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('TRASH'), findsOneWidget);
-    expect(find.text('UNSUB'), findsNothing);
+    // The hint at the bottom also has the word UNSUB, so find the stamp icon.
+    expect(find.byIcon(Icons.block_rounded), findsNothing);
     await tester.pump(const Duration(milliseconds: 200));
   });
 
@@ -184,5 +207,130 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(find.text('Card Two'), findsOneWidget);
+  });
+
+  group('stack', () {
+    final cards = [
+      for (var i = 1; i <= 4; i++) _email(id: 'm$i', subject: 'Card $i'),
+    ];
+    final top = cards.first;
+
+    Future<void> pumpStack(WidgetTester tester) async {
+      await _pumpDeck(tester, top, behind: cards.sublist(1));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    testWidgets('the next two cards show below the top card', (tester) async {
+      await pumpStack(tester);
+      final rects = [for (final e in cards.take(3)) _cardRect(tester, e)];
+      expect(rects[1].bottom, greaterThan(rects[0].bottom + 5));
+      expect(
+        rects[2].bottom,
+        closeTo(rects[0].bottom + SwipeCardDeck.peekExtent, 0.5),
+      );
+      expect(rects[1].width, lessThan(rects[0].width));
+    });
+
+    testWidgets('each card is opaque, so no text shows through',
+        (tester) async {
+      await pumpStack(tester);
+      expect(_opacities(tester), isNotEmpty);
+      expect(_opacities(tester), everyElement(1.0));
+    });
+
+    testWidgets('a screen reader reads only the top card', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpStack(tester);
+      expect(find.bySemanticsLabel(RegExp('Card 1')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Card 2')), findsNothing);
+      semantics.dispose();
+    });
+
+    testWidgets('the Unsub stamp stays near the top of the card',
+        (tester) async {
+      await pumpStack(tester);
+      final gesture = await tester.startGesture(const Offset(195, 60));
+      for (var i = 0; i < 8; i++) {
+        await gesture.moveBy(const Offset(0, 14));
+      }
+      await tester.pump();
+      final stamp = tester.getCenter(find.byIcon(Icons.block_rounded));
+      final card = _cardRect(tester, top);
+      expect(stamp.dy - card.top, lessThan(card.height / 4));
+      await gesture.moveBy(const Offset(0, -112));
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('a card keeps its state when it moves to the top',
+        (tester) async {
+      await pumpStack(tester);
+      final subject = find.text('Card 2');
+      final before = tester.element(subject);
+      await _pumpDeck(tester, cards[1], behind: cards.sublist(2));
+      expect(identical(tester.element(subject), before), isTrue);
+    });
+
+    testWidgets('a drag on the header scrolls a card that is too short',
+        (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final swiped = await _pumpDeck(tester, top, height: 380);
+      final avatar = find.text(top.avatarInitials);
+      final before = tester.getTopLeft(avatar).dy;
+      await tester.drag(avatar, const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.getTopLeft(avatar).dy, lessThan(before - 60));
+      expect(swiped, isEmpty);
+    });
+
+    for (final (action, isAway, stamp) in <(
+      TriageAction,
+      bool Function(Rect card),
+      IconData
+    )>[
+      (TriageAction.later, (r) => r.right < 0, Icons.schedule_rounded),
+      (TriageAction.done, (r) => r.left > 390, Icons.check_rounded),
+      (TriageAction.unsub, (r) => r.top > 350, Icons.block_rounded),
+      (TriageAction.trash, (r) => r.top > 350, Icons.delete_outline_rounded),
+    ]) {
+      testWidgets('Undo of ${action.name} slides the card back in',
+          (tester) async {
+        final exit = PendingCardExit(emailId: top.id, direction: action);
+        // The first deck is on screen. The second deck is new, for example
+        // after Inbox Zero.
+        for (final isNewDeck in [false, true]) {
+          await tester.pumpWidget(const SizedBox());
+          if (!isNewDeck) {
+            await _pumpDeck(tester, cards[1], behind: cards.sublist(2));
+            await tester.pump(const Duration(milliseconds: 300));
+          }
+          await _pumpDeck(
+            tester,
+            top,
+            behind: cards.sublist(1),
+            undoneExit: exit,
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(isAway(_cardRect(tester, top)), isTrue);
+          expect(find.byIcon(stamp), findsOneWidget);
+          // The text of two emails must not mix.
+          final card = find.byKey(ValueKey(top.id));
+          final fade = find.ancestor(
+            of: find.descendant(of: card, matching: find.byType(ClipRRect)),
+            matching: find.descendant(of: card, matching: find.byType(Opacity)),
+          );
+          expect(
+            tester.widgetList<Opacity>(fade).map((o) => o.opacity),
+            everyElement(1.0),
+          );
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(_cardRect(tester, top).left, closeTo(1, 1));
+          expect(find.byIcon(stamp), findsNothing);
+        }
+      });
+    }
   });
 }

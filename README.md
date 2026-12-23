@@ -12,7 +12,7 @@ Ported directly from the [Siftor](https://github.com/jeethraj2006-cloud/Siftor) 
 - **Physics-Based Swipe Card Deck** with spring-back, subtle rotation, `HapticFeedback`, tilted stamps, and axis-separated vertical scrolling inside each card:
   - **Swipe Right:** Green `DONE` stamp (Mark as Read. The email stays in the Gmail inbox, but Siftor does not show it again.)
   - **Swipe Left:** Amber `LATER` stamp (Save for Later. In Gmail mode, the list lasts until you close the app.)
-  - **Swipe Down (header):** Red `UNSUB` stamp (Archive and Mute Sender. New mail from the sender goes to Low Priority. You can unmute a sender in Settings.)
+  - **Swipe Down (header):** Red `UNSUB` stamp (Archive and Mute Sender. New mail from the sender goes to Low Priority. You can unmute a sender in Settings. On a short screen or with large text, this drag scrolls the card instead. The Unsub button still works.)
   - **Star** and **Trash** buttons on each card and list row
   - **Undo** button & toast Undo to restore the last swiped card/batch
 - **Zero-Server Privacy Onboarding Card** (shown on first launch and accessible from Settings shield icon).

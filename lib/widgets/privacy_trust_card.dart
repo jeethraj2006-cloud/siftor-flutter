@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../config/studio_promos.dart';
 import '../theme/siftor_theme.dart';
+import 'touch_target.dart';
 
 class GoogleLogoMark extends StatelessWidget {
   const GoogleLogoMark({super.key, this.size = 18});
@@ -201,15 +202,17 @@ class PrivacyTrustDialog extends StatelessWidget {
                           size: 22,
                         ),
                       ),
-                      IconButton(
-                        onPressed: isConnectingGmail
+                      SiftorIconButton(
+                        tooltip: 'Close',
+                        size: 24,
+                        inset: const EdgeInsets.fromLTRB(24, 0, 0, 20),
+                        onTap: isConnectingGmail
                             ? null
                             : () {
                                 HapticFeedback.selectionClick();
                                 onDismiss();
                               },
-                        icon: Icon(Icons.close_rounded, color: c.textMuted),
-                        visualDensity: VisualDensity.compact,
+                        child: Icon(Icons.close_rounded, color: c.textMuted),
                       ),
                     ],
                   ),
@@ -325,6 +328,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                                 ),
                               ),
                               IconButton(
+                                tooltip: 'Refresh Gmail',
                                 onPressed: isLoadingGmail
                                     ? null
                                     : () {
@@ -354,42 +358,46 @@ class PrivacyTrustDialog extends StatelessWidget {
                             color: c.done.withValues(alpha: 0.22),
                           ),
                           const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Sync actions to Gmail',
-                                      style: SiftorTypography.sans(
-                                        size: 12.5,
-                                        weight: FontWeight.w600,
-                                        color: c.textPrimary,
+                          // One label for the text and the switch.
+                          MergeSemantics(
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Sync actions to Gmail',
+                                        style: SiftorTypography.sans(
+                                          size: 12.5,
+                                          weight: FontWeight.w600,
+                                          color: c.textPrimary,
+                                        ),
                                       ),
-                                    ),
-                                    Text(
-                                      syncGmailActions
-                                          ? 'On: Done marks as read. Unsub archives.'
-                                          : 'Safe dry-run: swipes stay local.',
-                                      style: SiftorTypography.sans(
-                                        size: 11.5,
-                                        color: c.textMuted,
+                                      Text(
+                                        syncGmailActions
+                                            ? 'On: Done marks as read. Unsub archives.'
+                                            : 'Safe dry-run: swipes stay local.',
+                                        style: SiftorTypography.sans(
+                                          size: 11.5,
+                                          color: c.textMuted,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              Switch(
-                                value: syncGmailActions,
-                                activeThumbColor: SiftorColors.paperOffWhite,
-                                activeTrackColor: c.done,
-                                onChanged: (_) {
-                                  HapticFeedback.selectionClick();
-                                  onToggleSyncGmailActions();
-                                },
-                              ),
-                            ],
+                                Switch(
+                                  value: syncGmailActions,
+                                  activeThumbColor: SiftorColors.paperOffWhite,
+                                  activeTrackColor: c.done,
+                                  onChanged: (_) {
+                                    HapticFeedback.selectionClick();
+                                    onToggleSyncGmailActions();
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
                           if (mutedSenders.isNotEmpty) ...[
                             const SizedBox(height: 8),
@@ -486,12 +494,16 @@ class PrivacyTrustDialog extends StatelessWidget {
                                         ),
                                       ),
                                       const SizedBox(width: 10),
-                                      Text(
-                                        'Connecting Gmail...',
-                                        style: SiftorTypography.sans(
-                                          size: 14,
-                                          weight: FontWeight.w600,
-                                          color: const Color(0xFF181715),
+                                      Flexible(
+                                        child: Text(
+                                          'Connecting Gmail...',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: SiftorTypography.sans(
+                                            size: 14,
+                                            weight: FontWeight.w600,
+                                            color: const Color(0xFF181715),
+                                          ),
                                         ),
                                       ),
                                     ]
@@ -515,7 +527,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                     const SizedBox(height: 8),
                     Center(
                       child: Text(
-                        'TOKEN KEPT IN MEMORY ONLY · COM.JEETH.SIFTOR',
+                        'TOKEN KEPT IN MEMORY ONLY',
                         textAlign: TextAlign.center,
                         style: SiftorTypography.mono(
                           size: 9.5,
@@ -573,25 +585,12 @@ class PrivacyTrustDialog extends StatelessWidget {
                                 color: c.unsub.withValues(alpha: 0.40),
                               ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.logout_rounded,
-                                  size: 16,
-                                  color: c.unsubText,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'DISCONNECT GMAIL',
-                                  style: SiftorTypography.mono(
-                                    size: 11,
-                                    weight: FontWeight.w600,
-                                    letterSpacing: 0.9,
-                                    color: c.unsubText,
-                                  ),
-                                ),
-                              ],
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            alignment: Alignment.center,
+                            child: SiftorButtonLabel(
+                              icon: Icons.logout_rounded,
+                              label: 'DISCONNECT GMAIL',
+                              color: c.unsubText,
                             ),
                           ),
                         ),

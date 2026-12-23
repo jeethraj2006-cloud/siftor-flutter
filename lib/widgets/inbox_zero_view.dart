@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../config/studio_promos.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'touch_target.dart';
 
 class InboxZeroView extends StatelessWidget {
   const InboxZeroView({
@@ -159,26 +160,15 @@ class InboxZeroView extends StatelessWidget {
                           onReloadDemo();
                         }
                       },
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(
-                            Icons.refresh_rounded,
-                            size: 16,
-                            color: SiftorColors.paperOffWhite,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            isGmail
-                                ? 'REFRESH GMAIL INBOX'
-                                : 'RELOAD DEMO INBOX',
-                            style: SiftorTypography.mono(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              color: SiftorColors.paperOffWhite,
-                            ),
-                          ),
-                        ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: SiftorButtonLabel(
+                          icon: Icons.refresh_rounded,
+                          label: isGmail
+                              ? 'REFRESH GMAIL INBOX'
+                              : 'RELOAD DEMO INBOX',
+                          color: SiftorColors.paperOffWhite,
+                        ),
                       ),
                     ),
                   ),
@@ -189,29 +179,23 @@ class InboxZeroView extends StatelessWidget {
                   SizedBox(
                     width: double.infinity,
                     height: 42,
-                    child: OutlinedButton.icon(
+                    child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(color: c.border),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                       ),
                       onPressed: () {
                         HapticFeedback.selectionClick();
                         onUndo!();
                       },
-                      icon: Icon(
-                        Icons.undo_rounded,
-                        size: 15,
+                      child: SiftorButtonLabel(
+                        icon: Icons.undo_rounded,
+                        label: 'UNDO LAST ACTION',
                         color: c.textMuted,
-                      ),
-                      label: Text(
-                        'UNDO LAST ACTION',
-                        style: SiftorTypography.mono(
-                          size: 10.5,
-                          weight: FontWeight.w600,
-                          color: c.textMuted,
-                        ),
+                        size: 10.5,
                       ),
                     ),
                   ),
@@ -238,24 +222,12 @@ class InboxZeroView extends StatelessWidget {
                               color: c.later.withValues(alpha: 0.35),
                             ),
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 15,
-                                color: c.laterText,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'REVIEW $savedCount SAVED FOR LATER',
-                                style: SiftorTypography.mono(
-                                  size: 10.5,
-                                  weight: FontWeight.w600,
-                                  color: c.laterText,
-                                ),
-                              ),
-                            ],
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: SiftorButtonLabel(
+                            icon: Icons.schedule_rounded,
+                            label: 'REVIEW $savedCount SAVED FOR LATER',
+                            color: c.laterText,
+                            size: 10.5,
                           ),
                         ),
                       ),
@@ -268,7 +240,12 @@ class InboxZeroView extends StatelessWidget {
 
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          20 + MediaQuery.paddingOf(context).bottom,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
           child: Column(
@@ -420,12 +397,18 @@ class _StatCell extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 7),
-        Text(
-          label,
-          style: SiftorTypography.mono(
-            size: 9.5,
-            letterSpacing: 0.85,
-            color: c.textMuted,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: SiftorTypography.mono(
+                size: 9.5,
+                letterSpacing: 0.85,
+                color: c.textMuted,
+              ),
+            ),
           ),
         ),
       ],

@@ -44,7 +44,7 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({'siftor_privacy_seen_v1': true});
 
-    await tester.pumpWidget(const SiftorApp());
+    await tester.pumpWidget(const SiftorApp(initialThemeMode: ThemeMode.dark));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byType(SiftorSplashIntro), findsOneWidget);
 
@@ -54,7 +54,9 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     SharedPreferences.setMockInitialValues({'siftor_privacy_seen_v1': true});
-    await tester.pumpWidget(const SiftorApp(showSplash: false));
+    await tester.pumpWidget(
+      const SiftorApp(initialThemeMode: ThemeMode.dark, showSplash: false),
+    );
     await tester.pump();
     expect(find.byType(SiftorSplashIntro), findsNothing);
   });

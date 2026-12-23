@@ -6,6 +6,12 @@ import 'package:flutter/services.dart';
 import '../logic/local_reply_polisher.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
+import 'sender_avatar.dart';
+import 'touch_target.dart';
+
+/// The text in the reply sheet. [note] is the rough note. [text] is the email
+/// that Siftor sends.
+typedef ReplyDraft = ({String note, String text});
 
 class VoiceReplySheet extends StatefulWidget {
   const VoiceReplySheet({
@@ -15,6 +21,7 @@ class VoiceReplySheet extends StatefulWidget {
     required this.onSendReply,
     this.signatureName,
     this.initialDraft,
+    this.onDraftChanged,
   });
 
   final ScoredEmail email;
@@ -23,7 +30,10 @@ class VoiceReplySheet extends StatefulWidget {
   final String? signatureName;
 
   /// Text of an earlier reply that Siftor did not send.
-  final String? initialDraft;
+  final ReplyDraft? initialDraft;
+
+  /// Reports each change, so that the text stays when the sheet closes.
+  final ValueChanged<ReplyDraft>? onDraftChanged;
 
   @override
   State<VoiceReplySheet> createState() => _VoiceReplySheetState();
@@ -37,8 +47,13 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
   late final AnimationController _pulseController;
   final TextEditingController _noteController = TextEditingController();
   final TextEditingController _draftController = TextEditingController();
+  final GlobalKey _draftKey = GlobalKey();
   bool _hasPolishedDraft = false;
   bool _justPolished = false;
+
+  /// False after Send or Cancel. The text fields can still change while the
+  /// sheet closes, and that change must not bring the draft back.
+  bool _keepsDraft = true;
 
   /// The recorder and the example notes are simulations. Only demo emails use
   /// them, because a canned note must not go to a real person.
@@ -57,8 +72,9 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
     }
     final initialDraft = widget.initialDraft;
     if (initialDraft != null) {
-      _draftController.text = initialDraft;
-      _hasPolishedDraft = true;
+      _noteController.text = initialDraft.note;
+      _draftController.text = initialDraft.text;
+      _hasPolishedDraft = initialDraft.text.isNotEmpty;
     }
     _noteController.addListener(() {
       if (_justPolished) {
@@ -66,8 +82,19 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
       } else {
         setState(() {});
       }
+      _reportDraft();
     });
-    _draftController.addListener(() => setState(() {}));
+    _draftController.addListener(() {
+      setState(() {});
+      _reportDraft();
+    });
+  }
+
+  void _reportDraft() {
+    if (!_keepsDraft) return;
+    widget.onDraftChanged?.call(
+      (note: _noteController.text, text: _draftController.text),
+    );
   }
 
   @override
@@ -136,6 +163,17 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
       _hasPolishedDraft = true;
       _justPolished = true;
     });
+    // The keyboard and a small screen can hide the draft.
+    FocusScope.of(context).unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final draft = _draftKey.currentContext;
+      if (draft == null) return;
+      Scrollable.ensureVisible(
+        draft,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   void _handleSend() {
@@ -144,8 +182,17 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
         : _polish(_noteController.text);
     if (raw.isEmpty) return;
     HapticFeedback.mediumImpact();
-    Navigator.of(context).pop();
+    _keepsDraft = false;
+    Navigator.of(context).pop(true);
     widget.onSendReply(widget.email, raw);
+  }
+
+  /// Cancel deletes the text. The other ways to close the sheet keep it.
+  void _handleCancel() {
+    HapticFeedback.selectionClick();
+    widget.onDraftChanged?.call((note: '', text: ''));
+    _keepsDraft = false;
+    Navigator.of(context).pop();
   }
 
   String _formatTimer(int secs) {
@@ -196,24 +243,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                 padding: const EdgeInsets.fromLTRB(20, 8, 12, 14),
                 child: Row(
                   children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: widget.email.avatarColor,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        widget.email.avatarInitials,
-                        style: SiftorTypography.mono(
-                          size: 12,
-                          weight: FontWeight.w600,
-                          letterSpacing: 0.3,
-                          color: SiftorColors.paperOffWhite,
-                        ),
-                      ),
-                    ),
+                    SenderAvatar(email: widget.email),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -243,6 +273,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Close',
                       onPressed: () {
                         HapticFeedback.selectionClick();
                         Navigator.of(context).pop();
@@ -304,23 +335,29 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                                           );
                                         },
                                       ),
-                                    Material(
-                                      color: _isRecording
-                                          ? const Color(0xFF9E3424)
-                                          : c.accent,
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: InkWell(
+                                    Tooltip(
+                                      message: _isRecording
+                                          ? 'Stop recording'
+                                          : 'Record a note',
+                                      child: Material(
+                                        color: _isRecording
+                                            ? const Color(0xFF9E3424)
+                                            : c.accent,
                                         borderRadius: BorderRadius.circular(12),
-                                        onTap: _toggleRecording,
-                                        child: SizedBox(
-                                          width: 48,
-                                          height: 48,
-                                          child: Icon(
-                                            _isRecording
-                                                ? Icons.stop_rounded
-                                                : Icons.mic_none_rounded,
-                                            color: SiftorColors.paperOffWhite,
-                                            size: 22,
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          onTap: _toggleRecording,
+                                          child: SizedBox(
+                                            width: 48,
+                                            height: 48,
+                                            child: Icon(
+                                              _isRecording
+                                                  ? Icons.stop_rounded
+                                                  : Icons.mic_none_rounded,
+                                              color: SiftorColors.paperOffWhite,
+                                              size: 22,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -335,19 +372,15 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Row(
-                                            children: [
-                                              Text(
-                                                'LISTENING · ${_formatTimer(_recordSeconds)}',
-                                                style: SiftorTypography.mono(
-                                                  size: 11,
-                                                  weight: FontWeight.w600,
-                                                  letterSpacing: 0.8,
-                                                  color: c.unsubText,
-                                                  tabular: true,
-                                                ),
-                                              ),
-                                            ],
+                                          Text(
+                                            'LISTENING · ${_formatTimer(_recordSeconds)}',
+                                            style: SiftorTypography.mono(
+                                              size: 11,
+                                              weight: FontWeight.w600,
+                                              letterSpacing: 0.8,
+                                              color: c.unsubText,
+                                              tabular: true,
+                                            ),
                                           ),
                                           const SizedBox(height: 3),
                                           Text(
@@ -386,23 +419,33 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                           ),
                         ),
 
-                        const SizedBox(height: 18),
                       ],
 
                       // Rough note label + Use example button
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'ROUGH NOTE',
-                            style: SiftorTypography.mono(
-                              size: 10.5,
-                              letterSpacing: 0.8,
-                              color: c.textMuted,
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                top: _isDemo ? 19 : 0,
+                                bottom: 8,
+                              ),
+                              child: Text(
+                                'ROUGH NOTE',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: SiftorTypography.mono(
+                                  size: 10.5,
+                                  letterSpacing: 0.8,
+                                  color: c.textMuted,
+                                ),
+                              ),
                             ),
                           ),
                           if (_isDemo && _noteController.text.trim().isEmpty)
-                            GestureDetector(
+                            SiftorTextAction(
+                              label: 'USE EXAMPLE',
+                              inset: const EdgeInsets.fromLTRB(12, 19, 0, 8),
                               onTap: () {
                                 HapticFeedback.selectionClick();
                                 setState(() {
@@ -411,22 +454,14 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                                   _justPolished = false;
                                 });
                               },
-                              child: Text(
-                                'USE EXAMPLE',
-                                style: SiftorTypography.mono(
-                                  size: 10.5,
-                                  weight: FontWeight.w600,
-                                  letterSpacing: 0.8,
-                                  color: c.accent,
-                                ),
-                              ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 6),
                       TextField(
                         controller: _noteController,
-                        maxLines: 2,
+                        minLines: 2,
+                        maxLines: 4,
+                        textCapitalization: TextCapitalization.sentences,
                         style:
                             SiftorTypography.sans(size: 14, color: c.textPrimary),
                         decoration: InputDecoration(
@@ -463,31 +498,19 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                               borderRadius: BorderRadius.circular(8),
                               onTap: canPolish ? _handlePolish : null,
                               child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(8),
                                   border: Border.all(
                                     color: c.accent.withValues(alpha: 0.40),
                                   ),
                                 ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      Icons.auto_fix_high_rounded,
-                                      size: 15,
-                                      color: c.accentText,
-                                    ),
-                                    const SizedBox(width: 7),
-                                    Text(
-                                      'POLISH INTO EMAIL',
-                                      style: SiftorTypography.mono(
-                                        size: 11,
-                                        weight: FontWeight.w600,
-                                        letterSpacing: 0.85,
-                                        color: c.accentText,
-                                      ),
-                                    ),
-                                  ],
+                                child: SiftorButtonLabel(
+                                  icon: Icons.auto_fix_high_rounded,
+                                  label: 'POLISH INTO EMAIL',
+                                  color: c.accentText,
                                 ),
                               ),
                             ),
@@ -497,8 +520,11 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
 
                       if (_hasPolishedDraft) ...[
                         const SizedBox(height: 18),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        // Large text puts the second label on a new line.
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          spacing: 12,
+                          runSpacing: 4,
                           children: [
                             Text(
                               'EDITABLE DRAFT',
@@ -522,8 +548,11 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                         ),
                         const SizedBox(height: 6),
                         TextField(
+                          key: _draftKey,
                           controller: _draftController,
-                          maxLines: 6,
+                          minLines: 6,
+                          maxLines: 12,
+                          textCapitalization: TextCapitalization.sentences,
                           style: SiftorTypography.sans(
                             size: 14,
                             height: 1.5,
@@ -567,10 +596,7 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                           ),
                           padding: const EdgeInsets.symmetric(horizontal: 18),
                         ),
-                        onPressed: () {
-                          HapticFeedback.selectionClick();
-                          Navigator.of(context).pop();
-                        },
+                        onPressed: _handleCancel,
                         child: Text(
                           'CANCEL',
                           style: SiftorTypography.mono(
@@ -593,24 +619,13 @@ class _VoiceReplySheetState extends State<VoiceReplySheet>
                             child: InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: canSend ? _handleSend : null,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(
-                                    Icons.send_rounded,
-                                    size: 15,
-                                    color: SiftorColors.paperOffWhite,
-                                  ),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    'SEND REPLY',
-                                    style: SiftorTypography.mono(
-                                      size: 11,
-                                      weight: FontWeight.w600,
-                                      color: SiftorColors.paperOffWhite,
-                                    ),
-                                  ),
-                                ],
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 12),
+                                child: SiftorButtonLabel(
+                                  icon: Icons.send_rounded,
+                                  label: 'SEND REPLY',
+                                  color: SiftorColors.paperOffWhite,
+                                ),
                               ),
                             ),
                           ),
