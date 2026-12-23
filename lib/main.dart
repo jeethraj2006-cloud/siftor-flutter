@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/home_screen.dart';
 import 'theme/siftor_theme.dart';
+import 'widgets/siftor_splash_intro.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,7 +12,12 @@ void main() {
 }
 
 class SiftorApp extends StatefulWidget {
-  const SiftorApp({super.key});
+  const SiftorApp({
+    super.key,
+    this.showSplash = true,
+  });
+
+  final bool showSplash;
 
   @override
   State<SiftorApp> createState() => _SiftorAppState();
@@ -20,6 +26,7 @@ class SiftorApp extends StatefulWidget {
 class _SiftorAppState extends State<SiftorApp> {
   static const String _keyTheme = 'siftor_theme_v1';
   ThemeMode _themeMode = ThemeMode.dark;
+  late bool _showSplash = widget.showSplash;
 
   @override
   void initState() {
@@ -57,12 +64,27 @@ class _SiftorAppState extends State<SiftorApp> {
       themeMode: _themeMode,
       theme: buildSiftorTheme(Brightness.light),
       darkTheme: buildSiftorTheme(Brightness.dark),
-      builder: kIsWeb
-          ? (context, child) => _WebPhoneFrame(
-                isDarkMode: _themeMode == ThemeMode.dark,
-                child: child ?? const SizedBox.shrink(),
-              )
-          : null,
+      builder: (context, child) {
+        final content = Stack(
+          fit: StackFit.expand,
+          children: [
+            child ?? const SizedBox.shrink(),
+            if (_showSplash)
+              SiftorSplashIntro(
+                onFinished: () {
+                  if (mounted) {
+                    setState(() => _showSplash = false);
+                  }
+                },
+              ),
+          ],
+        );
+        if (!kIsWeb) return content;
+        return _WebPhoneFrame(
+          isDarkMode: _themeMode == ThemeMode.dark,
+          child: content,
+        );
+      },
       home: SiftorHomeScreen(
         isDarkMode: _themeMode == ThemeMode.dark,
         onToggleTheme: _toggleTheme,
