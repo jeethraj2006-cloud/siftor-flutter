@@ -88,6 +88,7 @@ class EmailItem {
     this.bodyHtml,
     this.bodyLinks = const [],
     this.attachments = const [],
+    this.isFullBodyLoaded = true,
     required this.isKnownContact,
     required this.hasRepliedBefore,
     required this.hasUnsubscribeHeader,
@@ -118,6 +119,10 @@ class EmailItem {
   final String? bodyHtml;
   final List<EmailBodyLink> bodyLinks;
   final List<EmailAttachment> attachments;
+
+  /// False when Gmail fetched only headers/snippet (`format: 'metadata'`) and
+  /// the full MIME body/HTML/attachments have not been loaded yet.
+  final bool isFullBodyLoaded;
   final bool isKnownContact;
   final bool hasRepliedBefore;
   final bool hasUnsubscribeHeader;
@@ -148,7 +153,16 @@ class EmailItem {
   /// The address that receives a reply to this email.
   String get replyAddress => replyTo ?? senderEmail;
 
-  EmailItem copyWith({bool? isStarred, bool? hasRepliedBefore}) => EmailItem(
+  EmailItem copyWith({
+    String? body,
+    String? bodyHtml,
+    List<EmailBodyLink>? bodyLinks,
+    List<EmailAttachment>? attachments,
+    bool? isFullBodyLoaded,
+    bool? isStarred,
+    bool? hasRepliedBefore,
+  }) =>
+      EmailItem(
         id: id,
         senderName: senderName,
         senderEmail: senderEmail,
@@ -157,10 +171,11 @@ class EmailItem {
         timestamp: timestamp,
         receivedAt: receivedAt,
         subject: subject,
-        body: body,
-        bodyHtml: bodyHtml,
-        bodyLinks: bodyLinks,
-        attachments: attachments,
+        body: body ?? this.body,
+        bodyHtml: bodyHtml ?? this.bodyHtml,
+        bodyLinks: bodyLinks ?? this.bodyLinks,
+        attachments: attachments ?? this.attachments,
+        isFullBodyLoaded: isFullBodyLoaded ?? this.isFullBodyLoaded,
         isKnownContact: isKnownContact,
         hasRepliedBefore: hasRepliedBefore ?? this.hasRepliedBefore,
         hasUnsubscribeHeader: hasUnsubscribeHeader,
@@ -219,6 +234,7 @@ class ScoredEmail {
   String? get bodyHtml => item.bodyHtml;
   List<EmailBodyLink> get bodyLinks => item.bodyLinks;
   List<EmailAttachment> get attachments => item.attachments;
+  bool get isFullBodyLoaded => item.isFullBodyLoaded;
   bool get isStarred => item.isStarred;
   String get suggestedVoiceNote => item.suggestedVoiceNote;
   DataSourceMode get source => item.source;

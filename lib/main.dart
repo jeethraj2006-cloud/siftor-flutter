@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/home_screen.dart';
 import 'theme/siftor_theme.dart';
+import 'widgets/siftor_splash_intro.dart';
 
 const String _keyTheme = 'siftor_theme_v1';
 
@@ -27,9 +28,14 @@ Future<ThemeMode> _loadThemeMode() async {
 }
 
 class SiftorApp extends StatefulWidget {
-  const SiftorApp({super.key, required this.initialThemeMode});
+  const SiftorApp({
+    super.key,
+    required this.initialThemeMode,
+    this.showSplash = true,
+  });
 
   final ThemeMode initialThemeMode;
+  final bool showSplash;
 
   @override
   State<SiftorApp> createState() => _SiftorAppState();
@@ -37,6 +43,7 @@ class SiftorApp extends StatefulWidget {
 
 class _SiftorAppState extends State<SiftorApp> {
   late ThemeMode _themeMode = widget.initialThemeMode;
+  late bool _showSplash = widget.showSplash;
 
   Future<void> _toggleTheme() async {
     final next =
@@ -57,12 +64,27 @@ class _SiftorAppState extends State<SiftorApp> {
       themeMode: _themeMode,
       theme: buildSiftorTheme(Brightness.light),
       darkTheme: buildSiftorTheme(Brightness.dark),
-      builder: kIsWeb
-          ? (context, child) => _WebPhoneFrame(
-                isDarkMode: _themeMode == ThemeMode.dark,
-                child: child ?? const SizedBox.shrink(),
-              )
-          : null,
+      builder: (context, child) {
+        final content = Stack(
+          fit: StackFit.expand,
+          children: [
+            child ?? const SizedBox.shrink(),
+            if (_showSplash)
+              SiftorSplashIntro(
+                onFinished: () {
+                  if (mounted) {
+                    setState(() => _showSplash = false);
+                  }
+                },
+              ),
+          ],
+        );
+        if (!kIsWeb) return content;
+        return _WebPhoneFrame(
+          isDarkMode: _themeMode == ThemeMode.dark,
+          child: content,
+        );
+      },
       home: SiftorHomeScreen(
         isDarkMode: _themeMode == ThemeMode.dark,
         onToggleTheme: _toggleTheme,

@@ -861,6 +861,19 @@ class _EmailBodyContentState extends State<_EmailBodyContent> {
           ),
           if (i < widget.paragraphs.length - 1) const SizedBox(height: 12),
         ],
+        if (widget.email.source == DataSourceMode.gmail &&
+            !widget.email.isFullBodyLoaded) ...[
+          const SizedBox(height: 14),
+          Text(
+            'LOADING FULL MESSAGE...',
+            style: SiftorTypography.mono(
+              size: 9.5,
+              weight: FontWeight.w500,
+              letterSpacing: 0.7,
+              color: c.textMuted,
+            ),
+          ),
+        ],
       ],
     );
 
