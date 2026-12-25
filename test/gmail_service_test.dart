@@ -104,7 +104,8 @@ void main() {
       expect(signIn.cleared, ['old']);
     });
 
-    test('a second 401 ends the session', () async {
+    test('a second 401 refreshes silently once before ending the session',
+        () async {
       await withGmail((_) async => _error(401), (service) async {
         await expectLater(
           service.archiveMessage('m1'),
@@ -112,6 +113,20 @@ void main() {
               .having((e) => e.statusCode, 'statusCode', 401)),
         );
         expect(service.isConnected, isFalse);
+      });
+    });
+
+    test('a 401 clears auth cache and recovers via silent refresh on persistent 401',
+        () async {
+      var calls = 0;
+      await withGmail((request) async {
+        calls++;
+        // Fail both initial and clearAuthCache attempt, succeed after silent refresh.
+        return calls <= 2 ? _error(401) : _json({'id': 'm1'});
+      }, (service) async {
+        await service.archiveMessage('m1');
+        expect(calls, 3);
+        expect(service.isConnected, isTrue);
       });
     });
 

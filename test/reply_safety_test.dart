@@ -44,6 +44,9 @@ class FakeGmail extends GmailService {
   String? get displayName => 'Dana Reed';
 
   @override
+  Future<String?> trySilentSignIn() async => null;
+
+  @override
   Future<String> signIn() async => 'me@example.com';
 
   @override
@@ -93,7 +96,10 @@ Future<void> openGmail(
   tester.view.physicalSize = const Size(900, 1800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  SharedPreferences.setMockInitialValues({'siftor_sync_gmail_v1': sync});
+  SharedPreferences.setMockInitialValues({
+    'siftor_sync_gmail_v1': sync,
+    'hasSeenGestureGuide_me@example.com': true,
+  });
   await tester.pumpWidget(
     MaterialApp(
       theme: buildSiftorTheme(Brightness.light),
@@ -105,9 +111,7 @@ Future<void> openGmail(
     ),
   );
   await settle(tester);
-  await tester.tap(find.textContaining(
-    RegExp('(connect|continue|sign in).*(gmail|google)', caseSensitive: false),
-  ).first);
+  await tester.tap(find.text('Connect Gmail'));
   await settle(tester);
   await tester.pump(const Duration(seconds: 6));
   await settle(tester);

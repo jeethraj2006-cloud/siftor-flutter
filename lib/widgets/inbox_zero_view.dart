@@ -14,7 +14,6 @@ class InboxZeroView extends StatelessWidget {
     required this.newslettersMuted,
     required this.estimatedMinutesSaved,
     required this.savedCount,
-    required this.onReloadDemo,
     required this.onRefreshGmail,
     required this.onOpenSaved,
     this.onUndo,
@@ -25,7 +24,6 @@ class InboxZeroView extends StatelessWidget {
   final int newslettersMuted;
   final int estimatedMinutesSaved;
   final int savedCount;
-  final VoidCallback onReloadDemo;
   final VoidCallback onRefreshGmail;
   final VoidCallback onOpenSaved;
 
@@ -35,7 +33,6 @@ class InboxZeroView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
-    final isGmail = sourceMode == DataSourceMode.gmail;
     final visibleStudioApps = getVisibleStudioApps();
     final featuredStudioApp =
         visibleStudioApps.isNotEmpty ? visibleStudioApps.first : null;
@@ -91,9 +88,7 @@ class InboxZeroView extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  isGmail
-                      ? 'You handled every unread email in your Gmail inbox.'
-                      : 'Every message in your deck has been triaged locally—nothing left hanging.',
+                  'You handled every unread email in your Gmail inbox.',
                   textAlign: TextAlign.center,
                   style: SiftorTypography.sans(
                     size: 13.5,
@@ -154,19 +149,13 @@ class InboxZeroView extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                       onTap: () {
                         HapticFeedback.mediumImpact();
-                        if (isGmail) {
-                          onRefreshGmail();
-                        } else {
-                          onReloadDemo();
-                        }
+                        onRefreshGmail();
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: SiftorButtonLabel(
                           icon: Icons.refresh_rounded,
-                          label: isGmail
-                              ? 'REFRESH GMAIL INBOX'
-                              : 'RELOAD DEMO INBOX',
+                          label: 'REFRESH GMAIL INBOX',
                           color: SiftorColors.paperOffWhite,
                         ),
                       ),

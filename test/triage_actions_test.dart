@@ -15,6 +15,9 @@ class _ActionTrackingFakeGmail extends GmailService {
   String? get displayName => 'Test User';
 
   @override
+  Future<String?> trySilentSignIn() async => null;
+
+  @override
   Future<String> signIn() async => 'me@example.com';
 
   @override
@@ -116,7 +119,10 @@ Future<void> _openGmail(
   tester.view.physicalSize = const Size(900, 1800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  SharedPreferences.setMockInitialValues({'siftor_sync_gmail_v1': true});
+  SharedPreferences.setMockInitialValues({
+    'siftor_sync_gmail_v1': true,
+    'hasSeenGestureGuide_me@example.com': true,
+  });
   await tester.pumpWidget(
     MaterialApp(
       theme: buildSiftorTheme(Brightness.light),
@@ -128,15 +134,7 @@ Future<void> _openGmail(
     ),
   );
   await _settle(tester);
-  await tester
-      .tap(
-        find
-            .textContaining(
-              RegExp('(connect|continue|sign in).*(gmail|google)',
-                  caseSensitive: false),
-            )
-            .first,
-      );
+  await tester.tap(find.text('Connect Gmail'));
   await _settle(tester);
   await tester.pump(const Duration(seconds: 6));
   await _settle(tester);
@@ -229,13 +227,17 @@ void main() {
     expect(find.text('Alpha Subject'), findsOneWidget);
   });
 
-  testWidgets('Demo Mode swipe down Star and Trash work locally without Gmail API',
+  testWidgets(
+      'Safe dry-run mode (Sync off) keeps swipe-down Star and Trash local without Gmail API',
       (tester) async {
     final service = _ActionTrackingFakeGmail();
     tester.view.physicalSize = const Size(900, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    SharedPreferences.setMockInitialValues({'siftor_privacy_seen_v1': true});
+    SharedPreferences.setMockInitialValues({
+      'siftor_sync_gmail_v1': false,
+      'hasSeenGestureGuide_me@example.com': true,
+    });
 
     await tester.pumpWidget(
       MaterialApp(
@@ -248,12 +250,17 @@ void main() {
       ),
     );
     await _settle(tester);
+    await tester.tap(find.text('Connect Gmail'));
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await _settle(tester);
 
     // Swipe down on the card header stars locally (blue star indicator appears).
     final headerPoint = tester.getTopLeft(find.byTooltip('Unsubscribe / Mute sender')) -
         const Offset(80, 0);
     await tester.dragFrom(headerPoint, const Offset(0, 150));
     await _settle(tester);
+    // Both Alpha (newly starred locally) and Beta (initially starred) show Starred.
     expect(
       find.byWidgetPredicate(
         (w) =>
@@ -261,7 +268,7 @@ void main() {
             w.icon == Icons.star_rounded &&
             w.semanticLabel == 'Starred',
       ),
-      findsOneWidget,
+      findsNWidgets(2),
     );
 
     await tester.tap(find.byIcon(Icons.delete_outline_rounded));

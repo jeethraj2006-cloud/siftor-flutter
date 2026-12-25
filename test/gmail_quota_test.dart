@@ -42,6 +42,9 @@ class _LazyBodyFakeGmail extends GmailService {
   bool get isConnected => true;
 
   @override
+  Future<String?> trySilentSignIn() async => null;
+
+  @override
   Future<String> signIn() async => 'me@example.com';
 
   @override
@@ -96,7 +99,10 @@ void main() {
     tester.view.physicalSize = const Size(900, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    SharedPreferences.setMockInitialValues({'siftor_sync_gmail_v1': true});
+    SharedPreferences.setMockInitialValues({
+      'siftor_sync_gmail_v1': true,
+      'hasSeenGestureGuide_me@example.com': true,
+    });
 
     await tester.pumpWidget(
       MaterialApp(

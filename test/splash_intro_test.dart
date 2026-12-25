@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +6,17 @@ import 'package:siftor_flutter/main.dart';
 import 'package:siftor_flutter/widgets/siftor_splash_intro.dart';
 
 void main() {
+  const signInChannel = MethodChannel('plugins.flutter.io/google_sign_in');
+
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(signInChannel, (_) async => null);
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(signInChannel, null);
+  });
   testWidgets(
       'SiftorSplashIntro waits for precache + first frame, plays 3 phases, and disposes cleanly',
       (tester) async {

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/gmail/v1.dart' as gmail;
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/email_models.dart';
 import 'email_link_parser.dart';
@@ -25,6 +26,11 @@ const String kAndroidOAuthClientId =
 const String kInboxQuery = 'in:inbox is:unread';
 
 const String kGmailModifyScope = 'https://www.googleapis.com/auth/gmail.modify';
+
+/// Non-secret preference key storing only the last connected account email so
+/// Siftor can cleanly restore the session silently on startup (no raw tokens
+/// are ever persisted to disk).
+const String kConnectedEmailPrefKey = 'siftor_connected_email_v1';
 
 /// Headers required for on-device Human-First sorting, DMARC checks,
 /// Reply-To resolution, threading, and unsubscribe links during metadata-first
@@ -143,6 +149,19 @@ class GmailService {
     _fullBodyCache.clear();
   }
 
+  Future<void> _persistConnectedEmail(String? email) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (email == null || email.trim().isEmpty) {
+        await prefs.remove(kConnectedEmailPrefKey);
+      } else {
+        await prefs.setString(kConnectedEmailPrefKey, email.trim().toLowerCase());
+      }
+    } catch (_) {
+      // Ignore storage errors (e.g., unmocked prefs in pure unit tests).
+    }
+  }
+
   void _ensureAccountCaches(String email) {
     final normalized = email.toLowerCase();
     if (_cachedAccountEmail != null && _cachedAccountEmail != normalized) {
@@ -212,11 +231,14 @@ class GmailService {
     if (kIsWeb) return null;
     try {
       final signInClient = _getOrCreateSignIn();
-      final account = await signInClient.signInSilently();
+      final account = await signInClient
+          .signInSilently(suppressErrors: true)
+          .timeout(const Duration(seconds: 6), onTimeout: () => null);
       if (account == null) return null;
       await account.authHeaders;
       _account = account;
       _ensureAccountCaches(account.email);
+      await _persistConnectedEmail(account.email);
       return account.email;
     } catch (_) {
       _account = null;
@@ -227,7 +249,7 @@ class GmailService {
   Future<String> signIn() async {
     if (kIsWeb) {
       throw const GmailAuthException(
-        'Live Gmail sign-in in Web preview requires a Web OAuth Client ID. Use Demo Mode here, or test live Gmail on the Android APK.',
+        'Live Gmail sign-in in Web preview requires a Web OAuth Client ID. Test live Gmail on the Android APK.',
       );
     }
     try {
@@ -249,6 +271,7 @@ class GmailService {
       await account.authHeaders;
       _account = account;
       _ensureAccountCaches(account.email);
+      await _persistConnectedEmail(account.email);
       return account.email;
     } on GmailAuthException {
       rethrow;
@@ -262,6 +285,7 @@ class GmailService {
   Future<void> disconnect() async {
     _account = null;
     _clearSessionCaches();
+    await _persistConnectedEmail(null);
     final signInClient = _googleSignIn;
     if (signInClient == null) return;
     try {
@@ -276,9 +300,11 @@ class GmailService {
   }
 
   Future<T> _withApi<T>(Future<T> Function(gmail.GmailApi api) run) async {
-    final account = _account;
-    if (account == null) throw _sessionExpired;
+    final initialAccount = _account;
+    if (initialAccount == null) throw _sessionExpired;
+    var account = initialAccount;
     var authRetried = false;
+    var silentRefreshed = false;
     var rateLimitAttempt = 0;
     while (true) {
       try {
@@ -291,14 +317,32 @@ class GmailService {
           // this cannot send a reply twice.
           try {
             await account.clearAuthCache();
+            continue;
           } catch (_) {
-            if (identical(_account, account)) {
-              _account = null;
-              _clearSessionCaches();
-            }
-            throw _sessionExpired;
+            // Fall through to silent sign-in recovery before giving up.
           }
-          continue;
+        }
+        if (err.status == 401 && !silentRefreshed) {
+          silentRefreshed = true;
+          final signInClient = _googleSignIn;
+          if (signInClient != null) {
+            try {
+              final refreshed =
+                  await signInClient.signInSilently(suppressErrors: true);
+              if (refreshed != null) {
+                await refreshed.authHeaders;
+                if (identical(_account, account)) {
+                  _account = refreshed;
+                  _ensureAccountCaches(refreshed.email);
+                  await _persistConnectedEmail(refreshed.email);
+                  account = refreshed;
+                  continue;
+                }
+              }
+            } catch (_) {
+              // Fall through to session expiration below.
+            }
+          }
         }
         if (isRateLimitError(err)) {
           if (rateLimitAttempt < _kRateLimitBackoff.length) {
@@ -316,6 +360,7 @@ class GmailService {
           if (identical(_account, account)) {
             _account = null;
             _clearSessionCaches();
+            await _persistConnectedEmail(null);
           }
           throw _sessionExpired;
         }

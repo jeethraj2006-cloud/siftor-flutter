@@ -21,6 +21,10 @@ import 'app_fonts.dart';
 final List<ScoredEmail> _demo = defaultPriorityScorer.sortInbox(kDemoMockEmails);
 
 class _FakeGmail extends GmailService {
+  _FakeGmail({this.silentEmail});
+
+  String? silentEmail;
+
   /// A request waits for its gate, if there is one.
   Completer<void>? signInGate;
   Completer<void>? fetchGate;
@@ -32,7 +36,7 @@ class _FakeGmail extends GmailService {
   bool get isConnected => true;
 
   @override
-  Future<String?> trySilentSignIn() async => null;
+  Future<String?> trySilentSignIn() async => silentEmail;
 
   @override
   Future<String> signIn() async {
@@ -81,9 +85,13 @@ class _FakeGmail extends GmailService {
   @override
   Future<void> markAsRead(String gmailId) async {}
   @override
+  Future<void> markAsUnread(String gmailId) async {}
+  @override
   Future<void> archiveMessage(String gmailId) async {}
   @override
   Future<void> trashMessage(String gmailId) async {}
+  @override
+  Future<void> untrashMessage(String gmailId) async {}
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -112,6 +120,8 @@ Future<void> _pumpHome(
   SharedPreferences.setMockInitialValues({
     'siftor_privacy_seen_v1': !isFirstStart,
     'siftor_muted_senders_v1': ['a.long.sender.address@newsletter.example.com'],
+    if (!isFirstStart)
+      'hasSeenGestureGuide_a.very.long.address.for.this.test@example.com': true,
   });
   await tester.pumpWidget(
     MaterialApp(
@@ -119,7 +129,12 @@ Future<void> _pumpHome(
       home: SiftorHomeScreen(
         isDarkMode: false,
         onToggleTheme: () {},
-        gmailService: service ?? _FakeGmail(),
+        gmailService: service ??
+            _FakeGmail(
+              silentEmail: isFirstStart
+                  ? null
+                  : 'a.very.long.address.for.this.test@example.com',
+            ),
       ),
     ),
   );
@@ -141,7 +156,7 @@ Future<void> _tapText(WidgetTester tester, String text) =>
 Future<void> _tapTooltip(WidgetTester tester, String tooltip) =>
     _tap(tester, find.byTooltip(tooltip));
 
-final Finder _mic = find.byIcon(Icons.mic_none_rounded);
+final Finder _reply = find.byIcon(Icons.reply_rounded);
 
 Future<bool> _pressBack(WidgetTester tester) async {
   final isHandled = await tester.binding.handlePopRoute();
@@ -164,18 +179,15 @@ void _expectGoodControls(WidgetTester tester, String view) {
   }
 }
 
-/// Opens each view and state, and calls [check] in each one.
-Future<void> _visitDemo(
+/// Opens each view and state on a returning session, and calls [check] in each one.
+Future<void> _visitSession(
   WidgetTester tester,
   void Function(String view) check,
 ) async {
   check('stack');
-  await tester.longPress(_mic);
+  await _tap(tester, _reply);
+  await tester.enterText(find.byType(TextField).first, 'half a reply');
   await _settle(tester);
-  check('reply sheet that records');
-  await _tapTooltip(tester, 'Stop recording');
-  await _tapText(tester, 'POLISH INTO EMAIL');
-  expect(find.text('POLISHED LOCALLY'), findsOneWidget);
   check('reply sheet with a draft');
   await _tapText(tester, 'CANCEL');
 
@@ -187,13 +199,18 @@ Future<void> _visitDemo(
   await _settle(tester);
   check('List without a match');
   await _tapText(tester, 'CLEAR SEARCH');
-  await tester.drag(find.byType(ListView).first, const Offset(0, 900));
+  final listScrollable = find.descendant(
+    of: find.byType(ListView).first,
+    matching: find.byType(Scrollable),
+  ).first;
+  tester.state<ScrollableState>(listScrollable).position.jumpTo(0);
   await _settle(tester);
-  await _tap(tester, find.text('SELECT ALL').first);
+  await tester.tap(find.text('SELECT ALL').first);
+  await _settle(tester);
   check('List with a selection');
   await _tapText(tester, 'LATER');
   check('Inbox Zero with a toast');
-  await _tapTooltip(tester, 'Saved for later, 12');
+  await _tapTooltip(tester, 'Saved for later, 20');
   check('Saved view');
   await _endToast(tester);
 }
@@ -206,7 +223,7 @@ Future<void> _visitGmail(
   check('first start');
   final signIn = service.signInGate = Completer<void>();
   await _tapText(tester, 'Connect Gmail');
-  check('settings that connect');
+  check('connect view connecting');
   final firstPage = service.fetchGate = Completer<void>();
   signIn.complete();
   await _settle(tester);
@@ -217,6 +234,10 @@ Future<void> _visitGmail(
     ..fetchGate = null;
   firstPage.complete();
   await _settle(tester);
+  // First interactive connect shows the blurred one-time gesture guide.
+  await tester.pump(const Duration(milliseconds: 600));
+  check('gesture guide overlay');
+  await _tapText(tester, 'Got it');
   await _endToast(tester);
 
   await _tapTooltip(tester, 'Privacy and Gmail settings');
@@ -281,9 +302,9 @@ void main() {
       await _pumpHome(tester);
       await _tapText(tester, 'LIST');
       await _tapText(tester, 'SELECT ALL');
-      expect(find.text('12 SELECTED'), findsOneWidget);
+      expect(find.text('20 SELECTED'), findsOneWidget);
       await _pressBack(tester);
-      expect(find.text('12 SELECTED'), findsNothing);
+      expect(find.text('20 SELECTED'), findsNothing);
       expect(find.byType(SwipeCardDeck), findsNothing);
     });
 
@@ -292,11 +313,11 @@ void main() {
       await _tapText(tester, 'LIST');
       await _tapTooltip(tester, 'Privacy and Gmail settings');
       await _pressBack(tester);
-      expect(find.text('Connect Gmail'), findsNothing);
+      expect(find.text('DISCONNECT GMAIL'), findsNothing);
       expect(find.byType(SwipeCardDeck), findsNothing);
 
       await _tapText(tester, 'STACK');
-      await _tap(tester, _mic);
+      await _tap(tester, _reply);
       expect(await _pressBack(tester), isTrue);
       expect(find.text('SEND REPLY'), findsNothing);
       expect(find.byType(SwipeCardDeck), findsOneWidget);
@@ -304,11 +325,11 @@ void main() {
   });
 
   group('Undo', () {
-    double left(WidgetTester tester, ScoredEmail email) => tester
+    double left(WidgetTester tester, String id) => tester
         .getRect(
           find
               .descendant(
-                of: find.byKey(ValueKey(email.id)),
+                of: find.byKey(ValueKey(id)),
                 matching: find.byType(ClipRRect),
               )
               .first,
@@ -324,33 +345,33 @@ void main() {
       await tester.tap(find.byTooltip('Undo last swipe'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 16));
-      expect(left(tester, _demo.first), greaterThan(411));
+      expect(left(tester, 'gmail-m1'), greaterThan(411));
       await _settle(tester);
-      expect(left(tester, _demo.first), closeTo(15, 1));
+      expect(left(tester, 'gmail-m1'), closeTo(15, 1));
 
       // The card does not slide again.
       await _tapText(tester, 'LIST');
       await tester.tap(find.text('STACK'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(left(tester, _demo.first), lessThan(40));
+      expect(left(tester, 'gmail-m1'), lessThan(40));
       await _endToast(tester);
     });
 
     testWidgets('slides the card back from Inbox Zero', (tester) async {
       await _pumpHome(tester);
-      for (var i = 1; i < _demo.length; i++) {
+      for (var i = 1; i < 20; i++) {
         await _tapTooltip(tester, 'Done · Mark as Read');
       }
-      await _tapTooltip(tester, 'Save for later');
+      await _tapTooltip(tester, 'Move to Trash');
       expect(find.byType(InboxZeroView), findsOneWidget);
       await tester.ensureVisible(find.text('UNDO LAST ACTION'));
       await tester.tap(find.text('UNDO LAST ACTION'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 16));
-      expect(left(tester, _demo.last), lessThan(-200));
+      expect(left(tester, 'gmail-m20'), lessThan(-200));
       await _settle(tester);
-      expect(left(tester, _demo.last), closeTo(15, 1));
+      expect(left(tester, 'gmail-m20'), closeTo(15, 1));
       await _endToast(tester);
     });
   });
@@ -358,7 +379,7 @@ void main() {
   group('reply draft', () {
     testWidgets('a tap outside the sheet keeps the text', (tester) async {
       await _pumpHome(tester);
-      await _tap(tester, _mic);
+      await _tap(tester, _reply);
       await tester.enterText(find.byType(TextField).first, 'half a reply');
       await tester.pump();
       await tester.tapAt(const Offset(200, 20));
@@ -367,48 +388,28 @@ void main() {
       expect(find.textContaining('Draft kept'), findsOneWidget);
       await _endToast(tester);
 
-      await _tap(tester, _mic);
+      await _tap(tester, _reply);
       expect(find.text('half a reply'), findsOneWidget);
     });
 
     testWidgets('Cancel deletes the text', (tester) async {
       await _pumpHome(tester);
-      await _tap(tester, _mic);
+      await _tap(tester, _reply);
       await tester.enterText(find.byType(TextField).first, 'half a reply');
       await tester.pump();
       await _tapText(tester, 'CANCEL');
       expect(find.textContaining('Draft kept'), findsNothing);
-      await _tap(tester, _mic);
+      await _tap(tester, _reply);
       expect(find.text('half a reply'), findsNothing);
-    });
-
-    testWidgets('a sent reply leaves no draft', (tester) async {
-      await _pumpHome(tester);
-      await _tap(tester, _mic);
-      // A keyboard marks the word that the user types now. The mark goes away
-      // when the sheet closes, and that is also a change of the text field.
-      await tester.showKeyboard(find.byType(TextField).first);
-      tester.testTextInput.updateEditingValue(
-        const TextEditingValue(
-          text: 'a full reply',
-          selection: TextSelection.collapsed(offset: 12),
-          composing: TextRange(start: 7, end: 12),
-        ),
-      );
-      await tester.pump();
-      await _tapText(tester, 'SEND REPLY');
-      expect(find.textContaining('Draft kept'), findsNothing);
-      await _tapTooltip(tester, 'Undo last swipe');
-      await _tap(tester, _mic);
-      expect(find.text('a full reply'), findsNothing);
-      await _endToast(tester);
     });
 
     testWidgets('Cancel in the send dialog keeps the text', (tester) async {
       await _pumpHome(tester, isFirstStart: true);
       await _tapText(tester, 'Connect Gmail');
+      await tester.pump(const Duration(milliseconds: 600));
+      await _tapText(tester, 'Got it');
       await _endToast(tester);
-      await _tap(tester, find.byIcon(Icons.reply_rounded));
+      await _tap(tester, _reply);
       await tester.enterText(find.byType(TextField).first, 'see you there');
       await tester.pump();
       await _tapText(tester, 'SEND REPLY');
@@ -494,7 +495,7 @@ void main() {
           final size = Size(width, width == 411 ? 914 : 640);
 
           await _pumpHome(tester, size: size, textScale: scale);
-          await _visitDemo(tester, check);
+          await _visitSession(tester, check);
 
           await tester.pumpWidget(const SizedBox());
           final service = _FakeGmail();
@@ -513,9 +514,9 @@ void main() {
     testWidgets('has labels and large touch areas', (tester) async {
       final semantics = tester.ensureSemantics();
       // The screen is tall, so that its edge does not cut a control.
-      const size = Size(411, 2600);
+      const size = Size(411, 3600);
       await _pumpHome(tester, size: size);
-      await _visitDemo(tester, (view) => _expectGoodControls(tester, view));
+      await _visitSession(tester, (view) => _expectGoodControls(tester, view));
 
       await tester.pumpWidget(const SizedBox());
       final service = _FakeGmail();

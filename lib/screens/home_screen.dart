@@ -1,12 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../data/mock_emails.dart';
 import '../logic/attachment_opener.dart';
 import '../logic/email_priority_scorer.dart';
 import '../logic/gmail_service.dart';
@@ -14,6 +12,8 @@ import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
 import '../widgets/bottom_action_bar.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/connect_gmail_view.dart';
+import '../widgets/gesture_guide_overlay.dart';
 import '../widgets/inbox_zero_view.dart';
 import '../widgets/list_view_panel.dart';
 import '../widgets/privacy_trust_card.dart';
@@ -44,11 +44,12 @@ class SiftorHomeScreen extends StatefulWidget {
 
 class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static const String _keyPrivacySeen = 'siftor_privacy_seen_v1';
-  static const String _keyDemoState = 'siftor_inbox_state_v2';
   static const String _keySyncPref = 'siftor_sync_gmail_v1';
   static const String _keyMuted = 'siftor_muted_senders_v1';
 
-  static const String _demoSignature = 'Alex';
+  static String _gestureGuideKey(String email) =>
+      'hasSeenGestureGuide_${email.trim().toLowerCase()}';
+
   static const String _syncOffMessage =
       'Not sent · Turn on Sync actions to Gmail to reply';
 
@@ -60,12 +61,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
   /// Replies that Siftor did not send. They stay in memory only.
   final Map<String, ReplyDraft> _replyDrafts = <String, ReplyDraft>{};
-  late final List<ScoredEmail> _freshDemo;
-  late final Map<String, ScoredEmail> _demoById;
 
   SharedPreferences? _prefs;
   bool _hasSeenPrivacy = true; // Avoid flash before prefs load
   bool _privacyDialogOpen = false;
+  bool _showGestureGuide = false;
 
   ViewMode _viewMode = ViewMode.stack;
   String? _focusedEmailId;
@@ -77,9 +77,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static const int _prefetchThreshold = 20;
   static const int _fullBodyPrefetchCount = 5;
 
-  DataSourceMode _sourceMode = DataSourceMode.demo;
+  final DataSourceMode _sourceMode = DataSourceMode.gmail;
   String? _gmailEmail;
   String? _gmailError;
+  bool _isRestoringSession = true;
   bool _isConnectingGmail = false;
   bool _isLoadingGmail = false;
   bool _isLoadingMore = false;
@@ -87,6 +88,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   bool _syncGmailActions = true;
   List<String> _mutedSenders = [];
   int _gmailFetchGen = 0;
+
+  bool get _isSignedIn => _gmailEmail != null;
 
   /// Changes when the inbox belongs to a different account or mode. A Gmail
   /// request that ends in a later session must not change the lists.
@@ -100,7 +103,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
   bool get _hasMoreGmail => _nextPageToken != null || _recheckFirstPage;
 
-  late List<ScoredEmail> _activeEmails;
+  List<ScoredEmail> _activeEmails = [];
   List<ScoredEmail> _savedForLater = [];
   List<ScoredEmail> _archivedEmails = [];
   List<ScoredEmail> _unsubEmails = [];
@@ -117,9 +120,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   @override
   void initState() {
     super.initState();
-    _freshDemo = defaultPriorityScorer.sortInbox(kDemoMockEmails);
-    _demoById = {for (final e in _freshDemo) e.id: e};
-    _activeEmails = List<ScoredEmail>.from(_freshDemo);
     unawaited(clearAttachmentCache());
     _loadPrefs();
   }
@@ -137,152 +137,80 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final seen = prefs.getBool(_keyPrivacySeen) ?? false;
     final sync = prefs.getBool(_keySyncPref) ?? true;
     final muted = prefs.getStringList(_keyMuted) ?? const <String>[];
-    final demoState = _decodeDemoState(prefs.getString(_keyDemoState));
 
     setState(() {
       _prefs = prefs;
       _hasSeenPrivacy = seen;
       _syncGmailActions = sync;
       _mutedSenders = List<String>.from(muted);
-      _activeEmails = demoState.active;
-      _savedForLater = demoState.saved;
-      _archivedEmails = demoState.archived;
-      _unsubEmails = demoState.unsub;
-      _trashedEmails = demoState.trashed;
-      _history = demoState.history;
     });
 
-    if (!seen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_privacyDialogOpen) {
-          _openPrivacyModal();
-        }
-      });
-    }
-
-    unawaited(_restoreGmailSession());
+    await _restoreGmailSession();
   }
 
   Future<void> _restoreGmailSession() async {
     final gen = _gmailFetchGen;
     final restoredEmail = await _gmailService.trySilentSignIn();
-    // The generation changes if the user selects Demo Mode in the meantime.
-    if (!mounted ||
-        restoredEmail == null ||
-        gen != _gmailFetchGen ||
-        _sourceMode == DataSourceMode.gmail ||
-        _isConnectingGmail) {
+    if (!mounted || gen != _gmailFetchGen) return;
+    if (restoredEmail == null || _isConnectingGmail || _isSignedIn) {
+      setState(() => _isRestoringSession = false);
       return;
     }
     await _loadGmailInbox(
+      isNewInteractiveConnect: false,
       onSuccessClose: () {
         if (_privacyDialogOpen && mounted && Navigator.of(context).canPop()) {
           Navigator.of(context).pop();
         }
       },
     );
+    if (mounted && gen == _gmailFetchGen) {
+      setState(() => _isRestoringSession = false);
+    }
   }
 
-  ({
-    List<ScoredEmail> active,
-    List<ScoredEmail> saved,
-    List<ScoredEmail> archived,
-    List<ScoredEmail> unsub,
-    List<ScoredEmail> trashed,
-    List<HistoryBatch> history,
-  }) _decodeDemoState(String? raw) {
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(raw) as Map<String, dynamic>;
-        final starredIds =
-            (decoded['starredIds'] as List<dynamic>? ?? const []).toSet();
-        ScoredEmail? demoEmail(String id) {
-          final email = _demoById[id];
-          return email?.copyWith(
-            item: email.item.copyWith(isStarred: starredIds.contains(id)),
-          );
-        }
+  Future<void> _maybeShowGestureGuide(String email) async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final key = _gestureGuideKey(email);
+    if (prefs.getBool(key) == true) return;
+    await prefs.setBool(key, true);
+    if (!mounted) return;
+    setState(() => _showGestureGuide = true);
+  }
 
-        List<ScoredEmail> hydrate(String key) {
-          final ids = (decoded[key] as List<dynamic>? ?? const [])
-              .whereType<String>()
-              .toList();
-          return ids.map(demoEmail).whereType<ScoredEmail>().toList();
-        }
-
-        final active = EmailPriorityScorer.sortScoredByTierAndTime(
-          hydrate('activeIds'),
-        );
-        final saved = hydrate('savedIds');
-        final archived = hydrate('archivedIds');
-        final unsub = hydrate('unsubIds');
-        final trashed = hydrate('trashedIds');
-        final history = <HistoryBatch>[];
-        for (final entry in (decoded['history'] as List<dynamic>? ?? const [])) {
-          if (entry is! Map<String, dynamic>) continue;
-          final emails = (entry['emailIds'] as List<dynamic>? ?? const [])
-              .whereType<String>()
-              .map(demoEmail)
-              .whereType<ScoredEmail>()
-              .toList();
-          if (emails.isEmpty) continue;
-          final actionName = entry['action'] as String? ?? 'done';
-          final action = TriageAction.values.firstWhere(
-            (a) => a.name == actionName,
-            orElse: () => TriageAction.done,
-          );
-          history.add(
-            HistoryBatch(
-              id: entry['id'] as String? ?? '${DateTime.now().millisecondsSinceEpoch}',
-              emails: emails,
-              action: action,
-              timestamp: (entry['timestamp'] as num?)?.toInt() ?? 0,
-              replyPreview: entry['replyPreview'] as String?,
-              fromSaved: entry['fromSaved'] == true,
-              addedMutedSenders:
-                  (entry['addedMutedSenders'] as List<dynamic>? ?? const [])
-                      .whereType<String>()
-                      .toList(),
-            ),
-          );
-        }
-        return (
-          active: active,
-          saved: saved,
-          archived: archived,
-          unsub: unsub,
-          trashed: trashed,
-          history: history,
-        );
-      } catch (_) {
-        // Fall through to fresh demo state
+  Future<void> _connectGmailInteractive({
+    VoidCallback? onSuccessClose,
+    VoidCallback? onModalUpdate,
+  }) async {
+    if (_isConnectingGmail || _isLoadingGmail) return;
+    setState(() {
+      _isConnectingGmail = true;
+      _gmailError = null;
+    });
+    onModalUpdate?.call();
+    try {
+      await _gmailService.signIn();
+      if (!mounted) return;
+      await _loadGmailInbox(
+        isNewInteractiveConnect: true,
+        onSuccessClose: onSuccessClose ?? () {},
+      );
+    } on GmailAuthException catch (err) {
+      if (!mounted) return;
+      setState(() => _gmailError = err.message);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _gmailError = 'Google sign-in failed: $err');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isConnectingGmail = false;
+          _isRestoringSession = false;
+        });
+        onModalUpdate?.call();
       }
     }
-    return (
-      active: List<ScoredEmail>.from(_freshDemo),
-      saved: <ScoredEmail>[],
-      archived: <ScoredEmail>[],
-      unsub: <ScoredEmail>[],
-      trashed: <ScoredEmail>[],
-      history: <HistoryBatch>[],
-    );
-  }
-
-  void _persistDemoStateIfNeeded() {
-    if (_sourceMode != DataSourceMode.demo || _prefs == null) return;
-    final payload = {
-      'activeIds': _activeEmails.map((e) => e.id).toList(),
-      'savedIds': _savedForLater.map((e) => e.id).toList(),
-      'archivedIds': _archivedEmails.map((e) => e.id).toList(),
-      'unsubIds': _unsubEmails.map((e) => e.id).toList(),
-      'trashedIds': _trashedEmails.map((e) => e.id).toList(),
-      'starredIds': [..._activeEmails, ..._triagedEmails]
-          .where((e) => e.isStarred)
-          .map((e) => e.id)
-          .toList(),
-      'history': _history.map((h) => h.toDemoJson()).toList(),
-    };
-    _prefs!.setString(_keyDemoState, jsonEncode(payload));
   }
 
   void _showToast(
@@ -405,37 +333,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
   }
 
-  void _reloadDemoInbox() {
-    _gmailFetchGen += 1;
-    _startNewSession();
-    final demoSenders =
-        _freshDemo.map((e) => e.senderEmail.toLowerCase()).toSet();
-    setState(() {
-      _sourceMode = DataSourceMode.demo;
-      _gmailEmail = null;
-      _gmailError = null;
-      _isLoadingGmail = false;
-      _isLoadingMore = false;
-      _nextPageToken = null;
-      _activeEmails = List<ScoredEmail>.from(_freshDemo);
-      _savedForLater = [];
-      _archivedEmails = [];
-      _unsubEmails = [];
-      _trashedEmails = [];
-      _history = [];
-      _mutedSenders =
-          _mutedSenders.where((a) => !demoSenders.contains(a)).toList();
-      _pendingExit = null;
-      _focusedEmailId = null;
-      _selectedIds = <String>{};
-      _listSearchQuery = '';
-      _viewMode = ViewMode.stack;
-    });
-    _prefs?.setStringList(_keyMuted, _mutedSenders);
-    _persistDemoStateIfNeeded();
-    _showToast('Loaded 12 emails sorted across 3 tiers', ToastTone.neutral);
-  }
-
   Future<void> _handleDisconnectGmail() async {
     _gmailFetchGen += 1;
     _startNewSession();
@@ -443,30 +340,33 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     if (!mounted) return;
     // The user can swipe Gmail cards while Google processes the request.
     _startNewSession();
-    final demo = _decodeDemoState(_prefs?.getString(_keyDemoState));
     setState(() {
-      _sourceMode = DataSourceMode.demo;
       _gmailEmail = null;
       _gmailError = null;
+      _isRestoringSession = false;
       _isLoadingGmail = false;
       _isLoadingMore = false;
+      _showGestureGuide = false;
       _nextPageToken = null;
       _pendingExit = null;
       _focusedEmailId = null;
       _selectedIds = <String>{};
       _listSearchQuery = '';
-      _activeEmails = demo.active;
-      _savedForLater = demo.saved;
-      _archivedEmails = demo.archived;
-      _unsubEmails = demo.unsub;
-      _trashedEmails = demo.trashed;
-      _history = demo.history;
+      _activeEmails = [];
+      _savedForLater = [];
+      _archivedEmails = [];
+      _unsubEmails = [];
+      _trashedEmails = [];
+      _history = [];
       _viewMode = ViewMode.stack;
     });
-    _showToast('Disconnected Gmail · Switched to Demo Mode', ToastTone.neutral);
+    _showToast('Signed out of Gmail', ToastTone.neutral);
   }
 
-  Future<void> _loadGmailInbox({required VoidCallback onSuccessClose}) async {
+  Future<void> _loadGmailInbox({
+    required VoidCallback onSuccessClose,
+    bool isNewInteractiveConnect = false,
+  }) async {
     final gen = ++_gmailFetchGen;
     setState(() {
       _isLoadingGmail = true;
@@ -477,13 +377,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     });
     try {
       // Stage 1: fetch the first small batch so the deck renders quickly,
-      // then silently load the remaining 100-message batches in the background.
+      // then silently load the remaining 50-message batches in the background.
       final resp = await _gmailService.fetchInbox(maxResults: _initialPageSize);
       if (!mounted || gen != _gmailFetchGen) return;
       // A refresh of the same account keeps the work of the user. Emails that
       // the user already handled do not return to the stack.
-      final isRefresh =
-          _sourceMode == DataSourceMode.gmail && _gmailEmail == resp.email;
+      final isRefresh = _gmailEmail == resp.email;
       if (!isRefresh) _startNewSession();
       final seen = <String>{
         if (isRefresh) ..._triagedEmails.map((e) => e.id),
@@ -504,7 +403,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           _trashedEmails = [];
           _history = [];
         }
-        _sourceMode = DataSourceMode.gmail;
         _gmailEmail = resp.email;
         _nextPageToken = resp.nextPageToken;
         _activeEmails = sorted;
@@ -514,9 +412,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         _listSearchQuery = '';
         _viewMode = ViewMode.stack;
         _isLoadingGmail = false;
+        _isRestoringSession = false;
       });
       _markPrivacySeen();
       onSuccessClose();
+      if (isNewInteractiveConnect && !isRefresh) {
+        await _maybeShowGestureGuide(resp.email);
+      }
+      if (!mounted || gen != _gmailFetchGen) return;
       _showToast(
         sorted.isEmpty
             ? isRefresh
@@ -531,7 +434,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _maybeLoadMoreGmail(force: shouldFillInBackground);
     } on GmailAuthException catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
-      setState(() => _gmailError = err.message);
+      setState(() {
+        _gmailError = err.message;
+        if (err.statusCode == 401) {
+          _gmailEmail = null;
+        }
+      });
       _showToast(err.message, ToastTone.unsub);
     } catch (err) {
       if (!mounted || gen != _gmailFetchGen) return;
@@ -540,7 +448,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _showToast(msg, ToastTone.unsub);
     } finally {
       if (mounted && gen == _gmailFetchGen) {
-        setState(() => _isLoadingGmail = false);
+        setState(() {
+          _isLoadingGmail = false;
+          _isRestoringSession = false;
+        });
       }
     }
   }
@@ -651,6 +562,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       if (!mounted || gen != _gmailFetchGen) return;
       if (err.statusCode == 401) {
         setState(() {
+          _gmailEmail = null;
+          _gmailError = err.message;
           _nextPageToken = null;
           _recheckFirstPage = false;
         });
@@ -696,7 +609,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           builder: (ctx, setModalState) {
             return PrivacyTrustDialog(
               isFirstLaunch: !_hasSeenPrivacy,
-              isConnected: _sourceMode == DataSourceMode.gmail,
+              isConnected: _isSignedIn,
               gmailEmail: _gmailEmail,
               gmailError: _gmailError,
               isConnectingGmail: _isConnectingGmail,
@@ -712,35 +625,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                 setModalState(() {});
                 _prefs?.setBool(_keySyncPref, _syncGmailActions);
               },
-              onConnectGmail: () async {
-                setState(() {
-                  _isConnectingGmail = true;
-                  _gmailError = null;
-                });
-                setModalState(() {});
-                try {
-                  await _gmailService.signIn();
-                  if (!mounted) return;
-                  await _loadGmailInbox(
-                    onSuccessClose: () {
-                      if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
-                        Navigator.of(dialogCtx).pop();
-                      }
-                    },
-                  );
-                } on GmailAuthException catch (err) {
-                  if (!mounted) return;
-                  setState(() => _gmailError = err.message);
-                } catch (err) {
-                  if (!mounted) return;
-                  setState(() => _gmailError = 'Google sign-in failed: $err');
-                } finally {
-                  if (mounted) {
-                    setState(() => _isConnectingGmail = false);
-                    if (ctx.mounted) setModalState(() {});
+              onConnectGmail: () => _connectGmailInteractive(
+                onSuccessClose: () {
+                  if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+                    Navigator.of(dialogCtx).pop();
                   }
-                }
-              },
+                },
+                onModalUpdate: () {
+                  if (ctx.mounted) setModalState(() {});
+                },
+              ),
               onDisconnectGmail: () async {
                 await _handleDisconnectGmail();
                 if (ctx.mounted) setModalState(() {});
@@ -750,16 +644,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                 setModalState(() {});
                 await refresh;
                 if (ctx.mounted) setModalState(() {});
-              },
-              onTryDemoMode: () {
-                if (_gmailService.isConnected) {
-                  unawaited(_gmailService.disconnect());
-                }
-                _markPrivacySeen();
-                if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
-                  Navigator.of(dialogCtx).pop();
-                }
-                _reloadDemoInbox();
               },
               onDismiss: () {
                 _markPrivacySeen();
@@ -1007,7 +891,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         ..._history,
       ];
     });
-    _persistDemoStateIfNeeded();
     _prefetchVisibleBodies();
     _maybeLoadMoreGmail();
 
@@ -1177,7 +1060,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       }
     });
     _prefs?.setStringList(_keyMuted, _mutedSenders);
-    _persistDemoStateIfNeeded();
     _prefetchVisibleBodies();
 
     if (failed.isNotEmpty) {
@@ -1201,9 +1083,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final cards = _stackCards;
     if (cards.isEmpty) return;
     final email = cards.first;
-    final isDemo = email.source == DataSourceMode.demo;
+    final isLive = email.source == DataSourceMode.gmail;
     // Stop here, before the user writes a draft that Siftor cannot send.
-    if (!isDemo && !_syncGmailActions) {
+    if (isLive && !_syncGmailActions) {
       _showToast(_syncOffMessage, ToastTone.unsub);
       return;
     }
@@ -1218,9 +1100,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       backgroundColor: Colors.transparent,
       builder: (_) => VoiceReplySheet(
         email: email,
-        autoStartRecording: autoRecord,
+        autoStartRecording: autoRecord && !isLive,
         onSendReply: _handleSendReply,
-        signatureName: isDemo ? _demoSignature : _gmailService.displayName,
+        signatureName: _gmailService.displayName,
         initialDraft: _replyDrafts[email.id],
         onDraftChanged: (draft) {
           if (session != _session) return;
@@ -1340,7 +1222,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         ];
       }
     });
-    _persistDemoStateIfNeeded();
     _prefetchVisibleBodies();
     _maybeLoadMoreGmail();
 
@@ -1365,7 +1246,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       _focusedEmailId = email.id;
       _viewMode = ViewMode.stack;
     });
-    _persistDemoStateIfNeeded();
     _prefetchVisibleBodies();
     _showToast('Moved to Stack · ${email.senderName}', ToastTone.neutral);
   }
@@ -1429,7 +1309,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
 
     setState(() => applyStar(nextStarred));
-    _persistDemoStateIfNeeded();
 
     final session = _session;
     final shouldSync = _sourceMode == DataSourceMode.gmail &&
@@ -1488,7 +1367,6 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         ..._history,
       ];
     });
-    _persistDemoStateIfNeeded();
     _showToast(
       'Marked as read · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
       ToastTone.done,
@@ -1517,9 +1395,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: _viewMode == ViewMode.stack,
+      canPop: !_showGestureGuide && _viewMode == ViewMode.stack,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleBack();
+        if (didPop) return;
+        if (_showGestureGuide) {
+          setState(() => _showGestureGuide = false);
+          return;
+        }
+        _handleBack();
       },
       child: _buildScreen(context),
     );
@@ -1550,156 +1433,182 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         backgroundColor: c.background,
         // Each view adds the bottom inset itself, so that a list can scroll
         // behind the navigation bar.
-        body: SafeArea(
-          bottom: false,
-          child: Stack(
-            children: [
-              Column(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Stack(
                 children: [
-                  // Sticky Editorial Top App Bar
-                  Container(
-                    decoration: BoxDecoration(
-                      color: c.background,
-                      border: Border(
-                        bottom: BorderSide(color: c.border, width: 1),
-                      ),
-                    ),
-                    // The controls include their 48 px touch areas, so this
-                    // padding is small.
-                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 5),
-                    child: Column(
-                      children: [
-                        Row(
+                  Column(
+                    children: [
+                      // Sticky Editorial Top App Bar
+                      Container(
+                        decoration: BoxDecoration(
+                          color: c.background,
+                          border: Border(
+                            bottom: BorderSide(color: c.border, width: 1),
+                          ),
+                        ),
+                        // The controls include their 48 px touch areas, so this
+                        // padding is small.
+                        padding: const EdgeInsets.fromLTRB(14, 4, 14, 5),
+                        child: Column(
                           children: [
-                            Expanded(
-                              child: Text(
-                                'Siftor',
-                                style: SiftorTypography.serif(
-                                  size: 27,
-                                  height: 1.0,
-                                  color: c.textPrimary,
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Siftor',
+                                    style: SiftorTypography.serif(
+                                      size: 27,
+                                      height: 1.0,
+                                      color: c.textPrimary,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                if (_isSignedIn) ...[
+                                  // Saved for Later toggle with count
+                                  _HeaderButton(
+                                    tooltip: _savedForLater.isEmpty
+                                        ? 'Saved for later'
+                                        : 'Saved for later, ${_savedForLater.length}',
+                                    icon: Icons.schedule_rounded,
+                                    count: _savedForLater.length,
+                                    active: _viewMode == ViewMode.saved
+                                        ? (tint: c.later, icon: c.laterText)
+                                        : null,
+                                    onTap: () => _switchView(
+                                      _viewMode == ViewMode.saved
+                                          ? ViewMode.stack
+                                          : ViewMode.saved,
+                                    ),
+                                  ),
+                                ],
+                                // Light / Dark mode toggle
+                                _HeaderButton(
+                                  tooltip: widget.isDarkMode
+                                      ? 'Use light mode'
+                                      : 'Use dark mode',
+                                  icon: widget.isDarkMode
+                                      ? Icons.wb_sunny_outlined
+                                      : Icons.dark_mode_outlined,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    widget.onToggleTheme();
+                                  },
+                                ),
+                                // Zero-Server Privacy & Gmail Settings
+                                _HeaderButton(
+                                  tooltip: 'Privacy and Gmail settings',
+                                  icon: Icons.verified_user_outlined,
+                                  isLast: true,
+                                  active: _isSignedIn
+                                      ? (tint: c.done, icon: c.doneText)
+                                      : null,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _openPrivacyModal();
+                                  },
+                                ),
+                              ],
                             ),
-                            // Saved for Later toggle with count
-                            _HeaderButton(
-                              tooltip: _savedForLater.isEmpty
-                                  ? 'Saved for later'
-                                  : 'Saved for later, ${_savedForLater.length}',
-                              icon: Icons.schedule_rounded,
-                              count: _savedForLater.length,
-                              active: _viewMode == ViewMode.saved
-                                  ? (tint: c.later, icon: c.laterText)
-                                  : null,
-                              onTap: () => _switchView(
-                                _viewMode == ViewMode.saved
-                                    ? ViewMode.stack
-                                    : ViewMode.saved,
-                              ),
-                            ),
-                            // Light / Dark mode toggle
-                            _HeaderButton(
-                              tooltip: widget.isDarkMode
-                                  ? 'Use light mode'
-                                  : 'Use dark mode',
-                              icon: widget.isDarkMode
-                                  ? Icons.wb_sunny_outlined
-                                  : Icons.dark_mode_outlined,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                widget.onToggleTheme();
-                              },
-                            ),
-                            // Zero-Server Privacy & Gmail Settings
-                            _HeaderButton(
-                              tooltip: 'Privacy and Gmail settings',
-                              icon: Icons.verified_user_outlined,
-                              isLast: true,
-                              active: _sourceMode == DataSourceMode.gmail
-                                  ? (tint: c.done, icon: c.doneText)
-                                  : null,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                _openPrivacyModal();
-                              },
-                            ),
+                            if (_isSignedIn)
+                              // Full-width segmented STACK | LIST toggle
+                              _ViewToggle(mode: _viewMode, onChanged: _switchView),
                           ],
                         ),
-                        // Full-width segmented STACK | LIST toggle
-                        _ViewToggle(mode: _viewMode, onChanged: _switchView),
-                      ],
-                    ),
-                  ),
+                      ),
 
-                  // Main Content Stage
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 340),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, animation) {
-                        final isLoading =
-                            child.key == const ValueKey('loading');
-                        if (isLoading) {
-                          return FadeTransition(
-                            opacity: animation,
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.94, end: 1.0)
-                                  .animate(animation),
-                              child: child,
-                            ),
-                          );
-                        }
-                        return FadeTransition(
-                          opacity: animation,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 0.035),
-                              end: Offset.zero,
-                            ).animate(animation),
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.975, end: 1.0)
-                                  .animate(animation),
-                              child: child,
-                            ),
-                          ),
-                        );
-                      },
-                      child: _isLoadingGmail
-                          ? const SiftorLoadingView(
-                              key: ValueKey('loading'),
-                            )
-                          : _viewMode == ViewMode.saved
-                              ? KeyedSubtree(
-                                  key: const ValueKey('saved'),
-                                  child: SavedLaterView(
-                                    items: _savedForLater,
-                                    onMoveToStack: _handleMoveSavedToStack,
-                                    onArchive: _handleArchiveSaved,
-                                    onBackToStack: () =>
-                                        _switchView(ViewMode.stack),
-                                  ),
+                      // Main Content Stage
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 340),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          transitionBuilder: (child, animation) {
+                            final isLoading =
+                                child.key == const ValueKey('loading') ||
+                                child.key == const ValueKey('restoring');
+                            if (isLoading) {
+                              return FadeTransition(
+                                opacity: animation,
+                                child: ScaleTransition(
+                                  scale: Tween<double>(begin: 0.94, end: 1.0)
+                                      .animate(animation),
+                                  child: child,
+                                ),
+                              );
+                            }
+                            return FadeTransition(
+                              opacity: animation,
+                              child: SlideTransition(
+                                position: Tween<Offset>(
+                                  begin: const Offset(0, 0.035),
+                                  end: Offset.zero,
+                                ).animate(animation),
+                                child: ScaleTransition(
+                                  scale: Tween<double>(begin: 0.975, end: 1.0)
+                                      .animate(animation),
+                                  child: child,
+                                ),
+                              ),
+                            );
+                          },
+                          child: _isRestoringSession
+                              ? const SiftorLoadingView(
+                                  key: ValueKey('restoring'),
+                                  statusLabel: 'RESTORING SESSION...',
+                                  subtitle: 'Reconnecting to your Gmail inbox',
                                 )
-                              : _activeEmails.isEmpty &&
-                                      (_sourceMode == DataSourceMode.demo ||
-                                          !_hasMoreGmail)
-                                  ? KeyedSubtree(
-                                      key: const ValueKey('zero'),
-                                      child: InboxZeroView(
-                                        sourceMode: _sourceMode,
-                                        emailsCleared: cleared,
-                                        newslettersMuted: muted,
-                                        estimatedMinutesSaved: minutesSaved,
-                                        savedCount: _savedForLater.length,
-                                        onReloadDemo: _reloadDemoInbox,
-                                        onRefreshGmail: _refreshGmail,
-                                        onOpenSaved: () =>
-                                            _switchView(ViewMode.saved),
-                                        onUndo: _history.isEmpty || _isUndoing
-                                            ? null
-                                            : _handleUndo,
-                                      ),
+                              : _isLoadingGmail
+                                  ? const SiftorLoadingView(
+                                      key: ValueKey('loading'),
                                     )
+                                  : !_isSignedIn
+                                      ? KeyedSubtree(
+                                          key: const ValueKey('connect'),
+                                          child: ConnectGmailView(
+                                            isConnecting: _isConnectingGmail,
+                                            errorMessage: _gmailError,
+                                            onConnect: _connectGmailInteractive,
+                                          ),
+                                        )
+                                      : _viewMode == ViewMode.saved
+                                          ? KeyedSubtree(
+                                              key: const ValueKey('saved'),
+                                              child: SavedLaterView(
+                                                items: _savedForLater,
+                                                onMoveToStack:
+                                                    _handleMoveSavedToStack,
+                                                onArchive: _handleArchiveSaved,
+                                                onBackToStack: () =>
+                                                    _switchView(ViewMode.stack),
+                                              ),
+                                            )
+                                          : _activeEmails.isEmpty &&
+                                                  !_hasMoreGmail
+                                              ? KeyedSubtree(
+                                                  key: const ValueKey('zero'),
+                                                  child: InboxZeroView(
+                                                    sourceMode: _sourceMode,
+                                                    emailsCleared: cleared,
+                                                    newslettersMuted: muted,
+                                                    estimatedMinutesSaved:
+                                                        minutesSaved,
+                                                    savedCount:
+                                                        _savedForLater.length,
+                                                    onRefreshGmail:
+                                                        _refreshGmail,
+                                                    onOpenSaved: () =>
+                                                        _switchView(
+                                                            ViewMode.saved),
+                                                    onUndo: _history.isEmpty ||
+                                                            _isUndoing
+                                                        ? null
+                                                        : _handleUndo,
+                                                  ),
+                                                )
                                   : _activeEmails.isEmpty
                                       ? _isLoadingMore
                                           ? const SiftorLoadingView(
@@ -1901,8 +1810,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                             _triggerButtonSwipe,
                                                         onOpenVoiceReply:
                                                             _openVoiceReply,
-                                                        voiceEnabled: _sourceMode ==
-                                                            DataSourceMode.demo,
+                                                        voiceEnabled: false,
                                                       ),
                                                     ),
                                                   ],
@@ -1955,6 +1863,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
               ),
             ],
           ),
+        ),
+            if (_showGestureGuide)
+              GestureGuideOverlay(
+                onDismiss: () {
+                  if (mounted) {
+                    setState(() => _showGestureGuide = false);
+                  }
+                },
+              ),
+          ],
         ),
       ),
     );

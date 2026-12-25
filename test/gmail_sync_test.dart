@@ -136,7 +136,9 @@ Future<void> _pumpHome(
   if (isRestart) {
     await tester.pumpWidget(const SizedBox());
   } else {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'hasSeenGestureGuide_me@example.com': true,
+    });
   }
   await tester.pumpWidget(
     MaterialApp(
@@ -371,7 +373,7 @@ void main() {
     expect(service.fetched.first, isNull);
   });
 
-  testWidgets('a request that ends after Disconnect does not change Demo Mode',
+  testWidgets('a request that ends after Disconnect does not alter signed-out view',
       (tester) async {
     final service = _FakeGmail([_email(1), _email(2)]);
     await _openGmail(tester, service);
@@ -387,13 +389,12 @@ void main() {
     request.complete();
     await _settle(tester);
 
-    await _openList(tester);
-    expect(_listed(tester).length, 12);
-    expect(_listed(tester), isNot(contains('Subject 1')));
+    expect(find.text('Connect Gmail'), findsOneWidget);
+    expect(find.text('Subject 1'), findsNothing);
     await _endToast(tester);
   });
 
-  testWidgets('a swipe during Disconnect does not change Demo Mode',
+  testWidgets('a swipe during Disconnect does not alter signed-out view',
       (tester) async {
     final service = _FakeGmail([_email(1), _email(2)]);
     await _openGmail(tester, service);
@@ -412,24 +413,22 @@ void main() {
     request.complete();
     await _settle(tester);
 
-    await _openList(tester);
-    expect(_listed(tester).length, 12);
-    expect(_listed(tester), isNot(contains('Subject 1')));
+    expect(find.text('Connect Gmail'), findsOneWidget);
+    expect(find.text('Subject 1'), findsNothing);
     await _endToast(tester);
   });
 
-  testWidgets('Demo Mode stays if the user selects it during the silent sign-in',
+  testWidgets('a session that disconnects during silent sign-in stays signed out',
       (tester) async {
     final service = _FakeGmail([_email(1)])..silentSignIn = Completer();
     await _pumpHome(tester, service);
-    await tester.tap(find.text('TRY DEMO MODE'));
+    await _tapIcon(tester, Icons.verified_user_outlined);
+    await tester.tap(find.byTooltip('Close'));
     await _settle(tester);
-    service.silentSignIn!.complete('me@example.com');
+    service.silentSignIn!.complete(null);
     await _settle(tester);
+    expect(find.text('Connect Gmail'), findsOneWidget);
     expect(find.text('Subject 1'), findsNothing);
-    expect(find.textContaining(RegExp(r'^\d+ LEFT$')), findsNothing);
-    await _openList(tester);
-    expect(_listed(tester).length, 12);
     await _endToast(tester);
   });
 

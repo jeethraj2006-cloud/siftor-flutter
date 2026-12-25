@@ -123,7 +123,6 @@ class PrivacyTrustDialog extends StatelessWidget {
     required this.onConnectGmail,
     required this.onDisconnectGmail,
     required this.onRefreshGmail,
-    required this.onTryDemoMode,
     required this.onDismiss,
   });
 
@@ -140,7 +139,6 @@ class PrivacyTrustDialog extends StatelessWidget {
   final VoidCallback onConnectGmail;
   final VoidCallback onDisconnectGmail;
   final VoidCallback onRefreshGmail;
-  final VoidCallback onTryDemoMode;
   final VoidCallback onDismiss;
 
   static const List<(IconData, String)> _bullets = [
@@ -533,35 +531,6 @@ class PrivacyTrustDialog extends StatelessWidget {
                           size: 9.5,
                           letterSpacing: 0.65,
                           color: c.textMuted,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 46,
-                      child: Material(
-                        color: c.accent,
-                        borderRadius: BorderRadius.circular(8),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: isConnectingGmail
-                              ? null
-                              : () {
-                                  HapticFeedback.mediumImpact();
-                                  onTryDemoMode();
-                                },
-                          child: Center(
-                            child: Text(
-                              'TRY DEMO MODE',
-                              style: SiftorTypography.mono(
-                                size: 11,
-                                weight: FontWeight.w600,
-                                letterSpacing: 0.9,
-                                color: SiftorColors.paperOffWhite,
-                              ),
-                            ),
-                          ),
                         ),
                       ),
                     ),
