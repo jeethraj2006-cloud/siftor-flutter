@@ -16,6 +16,7 @@ enum TriageAction {
   later,
   unsub,
   trash,
+  star,
   replied,
 }
 
@@ -35,6 +36,7 @@ enum ToastTone {
   done,
   later,
   unsub,
+  star,
 }
 
 class EmailBodyLink {

@@ -25,6 +25,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
     required this.unsubText,
     required this.replied,
     required this.repliedText,
+    required this.star,
+    required this.starText,
     required this.urgent,
     required this.urgentText,
     required this.generalText,
@@ -53,6 +55,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
   final Color unsubText;
   final Color replied;
   final Color repliedText;
+  final Color star;
+  final Color starText;
   final Color urgent;
   final Color urgentText;
   final Color generalText;
@@ -83,6 +87,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
     unsubText: Color(0xFF9E3424),
     replied: Color(0xFF3F5E7A),
     repliedText: Color(0xFF2F4A63),
+    star: Color(0xFF2B6CB0),
+    starText: Color(0xFF1F548C),
     urgent: Color(0xFFB63E26),
     urgentText: Color(0xFF962F1B),
     generalText: Color(0xFF524F48),
@@ -112,6 +118,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
     unsubText: Color(0xFFE99082),
     replied: Color(0xFF8AB0D0),
     repliedText: Color(0xFF9FC0DC),
+    star: Color(0xFF6BA6E8),
+    starText: Color(0xFF82B8F2),
     urgent: Color(0xFFE07868),
     urgentText: Color(0xFFE99082),
     generalText: Color(0xFFB5AFA4),
@@ -146,6 +154,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
     Color? unsubText,
     Color? replied,
     Color? repliedText,
+    Color? star,
+    Color? starText,
     Color? urgent,
     Color? urgentText,
     Color? generalText,
@@ -174,6 +184,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
       unsubText: unsubText ?? this.unsubText,
       replied: replied ?? this.replied,
       repliedText: repliedText ?? this.repliedText,
+      star: star ?? this.star,
+      starText: starText ?? this.starText,
       urgent: urgent ?? this.urgent,
       urgentText: urgentText ?? this.urgentText,
       generalText: generalText ?? this.generalText,
@@ -207,6 +219,8 @@ class SiftorColors extends ThemeExtension<SiftorColors> {
       unsubText: Color.lerp(unsubText, other.unsubText, t)!,
       replied: Color.lerp(replied, other.replied, t)!,
       repliedText: Color.lerp(repliedText, other.repliedText, t)!,
+      star: Color.lerp(star, other.star, t)!,
+      starText: Color.lerp(starText, other.starText, t)!,
       urgent: Color.lerp(urgent, other.urgent, t)!,
       urgentText: Color.lerp(urgentText, other.urgentText, t)!,
       generalText: Color.lerp(generalText, other.generalText, t)!,

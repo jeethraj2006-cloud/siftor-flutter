@@ -8,7 +8,6 @@ import 'package:material_ui/material_ui.dart';
 import '../logic/email_link_parser.dart';
 import '../models/email_models.dart';
 import '../theme/siftor_theme.dart';
-import 'email_icon_actions.dart';
 import 'link_launcher.dart';
 import 'priority_badge.dart';
 import 'sender_avatar.dart';
@@ -36,8 +35,7 @@ class SwipeCardDeck extends StatefulWidget {
     required this.onSwipeCommit,
     required this.onClearPendingExit,
     this.onOpenLink,
-    this.onToggleStar,
-    this.onTrash,
+    this.onUnsub,
     this.onOpenAttachment,
     this.loadingAttachmentIds = const {},
   });
@@ -54,8 +52,7 @@ class SwipeCardDeck extends StatefulWidget {
   final void Function(ScoredEmail email, TriageAction action) onSwipeCommit;
   final VoidCallback onClearPendingExit;
   final Future<void> Function(Uri uri)? onOpenLink;
-  final ValueChanged<ScoredEmail>? onToggleStar;
-  final ValueChanged<ScoredEmail>? onTrash;
+  final ValueChanged<ScoredEmail>? onUnsub;
   final Future<void> Function(ScoredEmail email, EmailAttachment attachment)?
       onOpenAttachment;
   final Set<String> loadingAttachmentIds;
@@ -140,7 +137,15 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     if (pending != null && _exitDirection == null && widget.cards.isNotEmpty) {
       final top = widget.cards.first;
       if (top.id == pending.emailId) {
-        _commitAnimatedExit(top, pending.direction);
+        if (pending.direction == TriageAction.star) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            widget.onClearPendingExit();
+            widget.onSwipeCommit(top, TriageAction.star);
+          });
+        } else {
+          _commitAnimatedExit(top, pending.direction);
+        }
       } else {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) widget.onClearPendingExit();
@@ -188,8 +193,9 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     return switch (direction) {
       TriageAction.done => Offset(size.width * 1.35, 36),
       TriageAction.later => Offset(-size.width * 1.35, 36),
+      TriageAction.trash => Offset(-size.width * 1.35, 36),
       TriageAction.unsub => Offset(0, size.height * 0.95),
-      TriageAction.trash => Offset(0, size.height * 0.95),
+      TriageAction.star => Offset.zero,
       TriageAction.replied => Offset(size.width * 1.35, 36),
     };
   }
@@ -285,9 +291,11 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       _commitAnimatedExit(top, TriageAction.done);
     } else if (!downAxis &&
         commits(-_dragOffset.dx, -vx, _horizontalThreshold, 780)) {
-      _commitAnimatedExit(top, TriageAction.later);
+      _commitAnimatedExit(top, TriageAction.trash);
     } else if (downAxis && commits(_dragOffset.dy, vy, _downThreshold, 820)) {
-      _commitAnimatedExit(top, TriageAction.unsub);
+      HapticFeedback.mediumImpact();
+      widget.onSwipeCommit(top, TriageAction.star);
+      _springBack();
     } else {
       _springBack();
     }
@@ -308,8 +316,8 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     // An exit shows its full stamp immediately, also when a button starts it.
     final _SwipeProgress stamps = switch (_exitDirection) {
       TriageAction.done => (right: 1, left: 0, down: 0),
-      TriageAction.later => (right: 0, left: 1, down: 0),
-      TriageAction.unsub || TriageAction.trash => (right: 0, left: 0, down: 1),
+      TriageAction.trash || TriageAction.later => (right: 0, left: 1, down: 0),
+      TriageAction.unsub => (right: 0, left: 0, down: 1),
       _ => drag,
     };
 
@@ -344,8 +352,9 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     final rotation = switch (_exitDirection) {
       _ when !isTop => 0.0,
       null => _dragOffset.dx * 0.00075,
-      TriageAction.later => -0.26 * _animController.value,
-      TriageAction.unsub || TriageAction.trash => 0.04 * _animController.value,
+      TriageAction.later || TriageAction.trash => -0.26 * _animController.value,
+      TriageAction.unsub => 0.04 * _animController.value,
+      TriageAction.star => 0.0,
       _ => 0.26 * _animController.value,
     };
 
@@ -390,14 +399,13 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
                         isTop: isTop,
                         depth: depth,
                         stamps: stamps,
-                        isTrashing: (_exitDirection ?? _returnDirection) ==
-                            TriageAction.trash,
+                        isLaterExit: (_exitDirection ?? _returnDirection) ==
+                            TriageAction.later,
+                        isUnsubExit: (_exitDirection ?? _returnDirection) ==
+                            TriageAction.unsub,
                         onOpenLink: widget.onOpenLink,
-                        onToggleStar: isTop && widget.onToggleStar != null
-                            ? () => widget.onToggleStar!(email)
-                            : null,
-                        onTrash: isTop && widget.onTrash != null
-                            ? () => widget.onTrash!(email)
+                        onUnsub: isTop && widget.onUnsub != null
+                            ? () => widget.onUnsub!(email)
                             : null,
                         onOpenAttachment: isTop &&
                                 widget.onOpenAttachment != null
@@ -454,10 +462,10 @@ class _EmailCard extends StatelessWidget {
     required this.isTop,
     required this.depth,
     required this.stamps,
-    required this.isTrashing,
+    required this.isLaterExit,
+    required this.isUnsubExit,
     this.onOpenLink,
-    this.onToggleStar,
-    this.onTrash,
+    this.onUnsub,
     this.onOpenAttachment,
     this.loadingAttachmentIds = const {},
     this.onHeaderVerticalDragStart,
@@ -471,11 +479,13 @@ class _EmailCard extends StatelessWidget {
   final double depth;
   final _SwipeProgress stamps;
 
-  /// Trash and Unsub both move the card down, but they have different stamps.
-  final bool isTrashing;
+  /// Left drag defaults to TRASH; only the Later button uses the amber stamp.
+  final bool isLaterExit;
+
+  /// Down drag defaults to STAR; only the Unsub button uses the red stamp.
+  final bool isUnsubExit;
   final Future<void> Function(Uri uri)? onOpenLink;
-  final VoidCallback? onToggleStar;
-  final VoidCallback? onTrash;
+  final VoidCallback? onUnsub;
   final Future<void> Function(EmailAttachment attachment)? onOpenAttachment;
   final Set<String> loadingAttachmentIds;
   final GestureDragStartCallback? onHeaderVerticalDragStart;
@@ -610,20 +620,48 @@ class _EmailCard extends StatelessWidget {
                                     child: Row(
                                       children: [
                                         Expanded(
-                                          child: Align(
-                                            alignment: Alignment.centerLeft,
-                                            child: PriorityBadge(
-                                              priority: email.priority,
-                                            ),
+                                          child: Row(
+                                            children: [
+                                              Flexible(
+                                                child: PriorityBadge(
+                                                  priority: email.priority,
+                                                ),
+                                              ),
+                                              if (email.isStarred) ...[
+                                                const SizedBox(width: 6),
+                                                Icon(
+                                                  Icons.star_rounded,
+                                                  size: 16,
+                                                  color: c.star,
+                                                  semanticLabel: 'Starred',
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
-                                        if (isTop)
+                                        if (isTop && onUnsub != null)
                                           _FadeIn(
-                                            child: EmailIconActions(
-                                              isStarred: email.isStarred,
-                                              onToggleStar: onToggleStar,
-                                              onTrash: onTrash,
-                                              isBoxed: true,
+                                            child: SiftorIconButton(
+                                              tooltip:
+                                                  'Unsubscribe / Mute sender',
+                                              size: 30,
+                                              radius: 6,
+                                              inset: const EdgeInsets.fromLTRB(
+                                                10,
+                                                9,
+                                                0,
+                                                9,
+                                              ),
+                                              borderColor: c.border,
+                                              onTap: () {
+                                                HapticFeedback.selectionClick();
+                                                onUnsub!();
+                                              },
+                                              child: Icon(
+                                                Icons.block_rounded,
+                                                size: 16,
+                                                color: c.unsubText,
+                                              ),
                                             ),
                                           ),
                                       ],
@@ -693,12 +731,12 @@ class _EmailCard extends StatelessWidget {
                       children: [
                         const _SwipeHint(
                           icon: Icons.arrow_back_rounded,
-                          label: 'LATER',
+                          label: 'TRASH',
                         ),
                         if (!isCompact)
                           const _SwipeHint(
                             icon: Icons.arrow_downward_rounded,
-                            label: 'UNSUB',
+                            label: 'STAR',
                           ),
                         const _SwipeHint(
                           icon: Icons.arrow_forward_rounded,
@@ -770,9 +808,11 @@ class _EmailCard extends StatelessWidget {
                 top: 24,
                 right: 22,
                 child: _SwipeStamp(
-                  label: 'LATER',
-                  icon: Icons.schedule_rounded,
-                  color: c.later,
+                  label: isLaterExit ? 'LATER' : 'TRASH',
+                  icon: isLaterExit
+                      ? Icons.schedule_rounded
+                      : Icons.delete_outline_rounded,
+                  color: isLaterExit ? c.later : c.unsub,
                   progress: stamps.left,
                   angle: 0.14,
                 ),
@@ -787,11 +827,11 @@ class _EmailCard extends StatelessWidget {
                 right: 0,
                 child: Center(
                   child: _SwipeStamp(
-                    label: isTrashing ? 'TRASH' : 'UNSUB',
-                    icon: isTrashing
-                        ? Icons.delete_outline_rounded
-                        : Icons.block_rounded,
-                    color: c.unsub,
+                    label: isUnsubExit ? 'UNSUB' : 'STAR',
+                    icon: isUnsubExit
+                        ? Icons.block_rounded
+                        : Icons.star_rounded,
+                    color: isUnsubExit ? c.unsub : c.star,
                     progress: stamps.down,
                   ),
                 ),

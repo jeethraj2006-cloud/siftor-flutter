@@ -31,6 +31,7 @@ class ToastBanner extends StatelessWidget {
       ToastTone.done => (Icons.check_rounded, const Color(0xFF78C097)),
       ToastTone.later => (Icons.schedule_rounded, const Color(0xFFDCA852)),
       ToastTone.unsub => (Icons.block_rounded, const Color(0xFFE07868)),
+      ToastTone.star => (Icons.star_rounded, const Color(0xFF6BA6E8)),
       ToastTone.neutral => (null, const Color(0xFF9C968B)),
     };
 

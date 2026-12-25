@@ -44,18 +44,18 @@ class BottomActionBar extends StatelessWidget {
           },
         ),
 
-        // Left: Save for Later (amber)
+        // Left: Trash (red/terracotta)
         _SquareActionButton(
-          icon: Icons.schedule_rounded,
+          icon: Icons.delete_outline_rounded,
           iconSize: 20,
-          color: c.laterText,
-          borderColor: c.later.withValues(alpha: 0.38),
+          color: c.unsubText,
+          borderColor: c.unsub.withValues(alpha: 0.38),
           backgroundColor: c.surface,
           enabled: hasActiveCard,
-          tooltip: 'Save for later',
+          tooltip: 'Move to Trash',
           onTap: () {
             HapticFeedback.selectionClick();
-            onAction(TriageAction.later);
+            onAction(TriageAction.trash);
           },
         ),
 
@@ -114,18 +114,18 @@ class BottomActionBar extends StatelessWidget {
           },
         ),
 
-        // Down: Unsubscribe (red)
+        // Save for Later (amber)
         _SquareActionButton(
-          icon: Icons.block_rounded,
-          iconSize: 19,
-          color: c.unsubText,
-          borderColor: c.unsub.withValues(alpha: 0.38),
+          icon: Icons.schedule_rounded,
+          iconSize: 20,
+          color: c.laterText,
+          borderColor: c.later.withValues(alpha: 0.38),
           backgroundColor: c.surface,
           enabled: hasActiveCard,
-          tooltip: 'Unsubscribe / Mute sender',
+          tooltip: 'Save for later',
           onTap: () {
             HapticFeedback.selectionClick();
-            onAction(TriageAction.unsub);
+            onAction(TriageAction.later);
           },
         ),
       ],

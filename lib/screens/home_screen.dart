@@ -874,6 +874,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     required bool isBulk,
   }) async {
     if (emails.isEmpty) return;
+    if (action == TriageAction.star) {
+      for (final email in emails) {
+        unawaited(_handleToggleStar(email, showToast: true));
+      }
+      return;
+    }
     final targetIds = emails.map((e) => e.id).toSet();
     final shouldSyncGmail = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
@@ -1406,7 +1412,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     }
   }
 
-  Future<void> _handleToggleStar(ScoredEmail email) async {
+  Future<void> _handleToggleStar(
+    ScoredEmail email, {
+    bool showToast = false,
+  }) async {
     final nextStarred = !email.isStarred;
     void applyStar(bool starred) {
       ScoredEmail update(ScoredEmail e) => e.id == email.id
@@ -1426,6 +1435,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final shouldSync = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         email.gmailId != null;
+    if (showToast) {
+      _showToast(
+        nextStarred
+            ? 'Starred · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}'
+            : 'Removed star · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
+        ToastTone.star,
+      );
+    }
     if (shouldSync) {
       try {
         await _gmailService.toggleStar(email.gmailId!, nextStarred);
@@ -1833,12 +1850,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                                   _pendingExit,
                                                               undoneExit:
                                                                   _undoneExit,
-                                                              onToggleStar:
-                                                                  _handleToggleStar,
-                                                              onTrash: (_) =>
+                                                              onUnsub: (_) =>
                                                                   _triggerButtonSwipe(
                                                                 TriageAction
-                                                                    .trash,
+                                                                    .unsub,
                                                               ),
                                                               onOpenAttachment:
                                                                   _handleOpenAttachment,

@@ -118,10 +118,16 @@ void main() {
     expect(find.text('Snippet 1'), findsOneWidget);
     expect(find.text('LOADING FULL MESSAGE...'), findsOneWidget);
 
-    // Star the card while its full body is still loading.
-    await tester.tap(find.byTooltip('Star email').last);
+    // Star the card via swipe down while its full body is still loading.
+    final starredIndicator = find.byWidgetPredicate(
+      (w) =>
+          w is Icon &&
+          w.icon == Icons.star_rounded &&
+          w.semanticLabel == 'Starred',
+    );
+    await tester.drag(find.text('Quota Subject 1'), const Offset(0, 150));
     await _settle(tester);
-    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    expect(starredIndicator, findsOneWidget);
 
     // Complete q1's full body fetch -> body updates and star state stays intact!
     q1Completer.complete((
@@ -133,7 +139,7 @@ void main() {
     await _settle(tester);
     expect(find.text('Full body loaded for q1'), findsOneWidget);
     expect(find.text('LOADING FULL MESSAGE...'), findsNothing);
-    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    expect(starredIndicator, findsOneWidget);
 
     // Swiping card 1 prefetches only card 6 (keeping a window of 5 ahead).
     await tester.tap(find.byTooltip('Done · Mark as Read'));

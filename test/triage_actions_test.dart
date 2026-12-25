@@ -174,26 +174,30 @@ void main() {
   });
 
   testWidgets(
-      'Star toggles optimistically in Stack & List and rolls back on error',
+      'Swipe down stars optimistically, keeps card in stack, syncs List, and rolls back on error',
       (tester) async {
     final service = _ActionTrackingFakeGmail();
     await _openGmail(tester, service);
 
-    // Alpha is initially unstarred.
-    expect(find.byIcon(Icons.star_outline_rounded), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.star_outline_rounded));
+    // Card header shows deliberate UNSUB button (no duplicate Star/Trash buttons).
+    expect(find.byTooltip('Unsubscribe / Mute sender'), findsOneWidget);
+    expect(find.byTooltip('Star email'), findsNothing);
+    expect(find.byTooltip('Move to Trash'), findsOneWidget); // Bottom bar only
+
+    // Swipe down on the card header to star Alpha.
+    await tester.drag(find.text('Alpha Subject'), const Offset(0, 150));
     await _settle(tester);
-    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    expect(find.text('Alpha Subject'), findsOneWidget);
+    expect(find.byIcon(Icons.star_rounded), findsWidgets);
     expect(service.events, ['star:m1:true']);
 
-    // Simulate failure -> rolls back to previous state (starred).
+    // Swipe down again with failure -> rolls back to previous state (starred).
     service.failStar = true;
-    await tester.tap(find.byIcon(Icons.star_rounded));
+    await tester.drag(find.text('Alpha Subject'), const Offset(0, 150));
     await _settle(tester);
-    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
     expect(find.text('star failed'), findsOneWidget);
 
-    // List View shows both rows starred (Alpha rolled back to starred, Beta started starred).
+    // List View shows both rows starred and keeps Star button interactive.
     service.failStar = false;
     await tester.tap(find.text('LIST'));
     await _settle(tester);
@@ -225,7 +229,7 @@ void main() {
     expect(find.text('Alpha Subject'), findsOneWidget);
   });
 
-  testWidgets('Demo Mode Star and Trash work locally without Gmail API',
+  testWidgets('Demo Mode swipe down Star and Trash work locally without Gmail API',
       (tester) async {
     final service = _ActionTrackingFakeGmail();
     tester.view.physicalSize = const Size(900, 1800);
@@ -245,9 +249,20 @@ void main() {
     );
     await _settle(tester);
 
-    await tester.tap(find.byIcon(Icons.star_outline_rounded));
+    // Swipe down on the card header stars locally (blue star indicator appears).
+    final headerPoint = tester.getTopLeft(find.byTooltip('Unsubscribe / Mute sender')) -
+        const Offset(80, 0);
+    await tester.dragFrom(headerPoint, const Offset(0, 150));
     await _settle(tester);
-    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Icon &&
+            w.icon == Icons.star_rounded &&
+            w.semanticLabel == 'Starred',
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.byIcon(Icons.delete_outline_rounded));
     await _settle(tester);

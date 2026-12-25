@@ -377,7 +377,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                                       ),
                                       Text(
                                         syncGmailActions
-                                            ? 'On: Done marks as read. Unsub archives.'
+                                            ? 'On: Right = Done (read) · Left = Trash · Down = Star.'
                                             : 'Safe dry-run: swipes stay local.',
                                         style: SiftorTypography.sans(
                                           size: 11.5,

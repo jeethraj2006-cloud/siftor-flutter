@@ -122,9 +122,9 @@ void main() {
 
   testWidgets('a flick in the direction of the drag commits', (tester) async {
     for (final (start, direction, action) in [
-      (const Offset(195, 400), left, TriageAction.later),
+      (const Offset(195, 400), left, TriageAction.trash),
       (const Offset(195, 400), right, TriageAction.done),
-      (const Offset(195, 90), down, TriageAction.unsub),
+      (const Offset(195, 90), down, TriageAction.star),
     ]) {
       final swiped = await _pumpDeck(tester, _email());
       await _dragThenRelease(tester, start, direction, direction);
@@ -152,7 +152,8 @@ void main() {
     expect(swiped, [TriageAction.done]);
   });
 
-  testWidgets('Trash does not show the Unsub stamp', (tester) async {
+  testWidgets('Trash exits left and shows the Trash stamp (not Unsub)',
+      (tester) async {
     final email = _email();
     await _pumpDeck(tester, email);
     await _pumpDeck(
@@ -164,9 +165,9 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('TRASH'), findsOneWidget);
-    // The hint at the bottom also has the word UNSUB, so find the stamp icon.
-    expect(find.byIcon(Icons.block_rounded), findsNothing);
+    expect(find.text('TRASH'), findsWidgets);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(find.text('UNSUB'), findsNothing);
     await tester.pump(const Duration(milliseconds: 200));
   });
 
@@ -246,7 +247,7 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets('the Unsub stamp stays near the top of the card',
+    testWidgets('the blue Star stamp stays near the top of the card',
         (tester) async {
       await pumpStack(tester);
       final gesture = await tester.startGesture(const Offset(195, 60));
@@ -254,7 +255,11 @@ void main() {
         await gesture.moveBy(const Offset(0, 14));
       }
       await tester.pump();
-      final stamp = tester.getCenter(find.byIcon(Icons.block_rounded));
+      final starIcon = find.byIcon(Icons.star_rounded);
+      expect(starIcon, findsOneWidget);
+      final iconWidget = tester.widget<Icon>(starIcon);
+      expect(iconWidget.color, SiftorColors.light.star);
+      final stamp = tester.getCenter(starIcon);
       final card = _cardRect(tester, top);
       expect(stamp.dy - card.top, lessThan(card.height / 4));
       await gesture.moveBy(const Offset(0, -112));
@@ -291,9 +296,9 @@ void main() {
       IconData
     )>[
       (TriageAction.later, (r) => r.right < 0, Icons.schedule_rounded),
+      (TriageAction.trash, (r) => r.right < 0, Icons.delete_outline_rounded),
       (TriageAction.done, (r) => r.left > 390, Icons.check_rounded),
       (TriageAction.unsub, (r) => r.top > 350, Icons.block_rounded),
-      (TriageAction.trash, (r) => r.top > 350, Icons.delete_outline_rounded),
     ]) {
       testWidgets('Undo of ${action.name} slides the card back in',
           (tester) async {
