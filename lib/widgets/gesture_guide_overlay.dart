@@ -72,7 +72,7 @@ class _GestureGuideOverlayState extends State<GestureGuideOverlay>
         Icons.arrow_downward_rounded,
         c.star,
         'Swipe Down',
-        'Star / Bookmark',
+        'Star & Mark Read',
       ),
       (
         Icons.block_rounded,

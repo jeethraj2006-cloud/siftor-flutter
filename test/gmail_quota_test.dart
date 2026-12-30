@@ -78,6 +78,16 @@ class _LazyBodyFakeGmail extends GmailService {
 
   @override
   Future<void> toggleStar(String gmailId, bool isStarred) async {}
+
+  @override
+  Future<void> starAndMarkAsRead(String gmailId) async {}
+
+  @override
+  Future<void> restoreStarAndReadState(
+    String gmailId, {
+    required bool wasStarred,
+    required bool wasUnread,
+  }) async {}
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -124,18 +134,19 @@ void main() {
     expect(find.text('Snippet 1'), findsOneWidget);
     expect(find.text('LOADING FULL MESSAGE...'), findsOneWidget);
 
-    // Star the card via swipe down while its full body is still loading.
-    final starredIndicator = find.byWidgetPredicate(
-      (w) =>
-          w is Icon &&
-          w.icon == Icons.star_rounded &&
-          w.semanticLabel == 'Starred',
-    );
+    // Star & mark read via swipe down advances to q2 and prefetches q6.
     await tester.drag(find.text('Quota Subject 1'), const Offset(0, 150));
     await _settle(tester);
-    expect(starredIndicator, findsOneWidget);
+    expect(service.detailCalls, ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);
+    expect(find.text('Full body loaded for q2'), findsOneWidget);
 
-    // Complete q1's full body fetch -> body updates and star state stays intact!
+    // Undo restores q1 without re-fetching its full body.
+    await tester.tap(find.byTooltip('Undo last swipe'));
+    await _settle(tester);
+    expect(service.detailCalls, ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);
+    expect(find.text('Quota Subject 1'), findsOneWidget);
+
+    // Complete q1's full body fetch -> body updates cleanly in place!
     q1Completer.complete((
       body: 'Full body loaded for q1',
       bodyHtml: null,
@@ -145,9 +156,8 @@ void main() {
     await _settle(tester);
     expect(find.text('Full body loaded for q1'), findsOneWidget);
     expect(find.text('LOADING FULL MESSAGE...'), findsNothing);
-    expect(starredIndicator, findsOneWidget);
 
-    // Swiping card 1 prefetches only card 6 (keeping a window of 5 ahead).
+    // Swiping card 1 as Done does not trigger another fetch for q1-q6.
     await tester.tap(find.byTooltip('Done · Mark as Read'));
     await _settle(tester);
     expect(service.detailCalls, ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']);

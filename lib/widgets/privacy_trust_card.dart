@@ -118,6 +118,8 @@ class PrivacyTrustDialog extends StatelessWidget {
     required this.isLoadingGmail,
     required this.syncGmailActions,
     required this.mutedSenders,
+    this.clearedToday = 0,
+    this.clearedTotal = 0,
     required this.onUnmuteSender,
     required this.onToggleSyncGmailActions,
     required this.onConnectGmail,
@@ -134,6 +136,8 @@ class PrivacyTrustDialog extends StatelessWidget {
   final bool isLoadingGmail;
   final bool syncGmailActions;
   final List<String> mutedSenders;
+  final int clearedToday;
+  final int clearedTotal;
   final ValueChanged<String> onUnmuteSender;
   final VoidCallback onToggleSyncGmailActions;
   final VoidCallback onConnectGmail;
@@ -375,7 +379,7 @@ class PrivacyTrustDialog extends StatelessWidget {
                                       ),
                                       Text(
                                         syncGmailActions
-                                            ? 'On: Right = Done (read) · Left = Trash · Down = Star.'
+                                            ? 'On: Right = Done · Left = Trash · Down = Star & Read.'
                                             : 'Safe dry-run: swipes stay local.',
                                         style: SiftorTypography.sans(
                                           size: 11.5,
@@ -423,6 +427,37 @@ class PrivacyTrustDialog extends StatelessWidget {
                             ),
                           ],
                         ],
+                      ),
+                    ),
+                  ],
+
+                  if (isConnected ||
+                      clearedToday > 0 ||
+                      clearedTotal > 0 ||
+                      mutedSenders.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.surfaceDeep,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: c.border, width: 1),
+                      ),
+                      child: Text(
+                        clearedTotal > clearedToday
+                            ? 'TODAY: $clearedToday CLEARED · ${mutedSenders.length} SENDERS MUTED · $clearedTotal TOTAL'
+                            : 'TODAY: $clearedToday CLEARED · ${mutedSenders.length} SENDERS MUTED',
+                        style: SiftorTypography.mono(
+                          size: 10,
+                          weight: FontWeight.w500,
+                          letterSpacing: 0.7,
+                          color: c.textMuted,
+                          tabular: true,
+                        ),
                       ),
                     ),
                   ],

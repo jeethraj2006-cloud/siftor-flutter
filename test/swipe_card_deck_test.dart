@@ -299,6 +299,7 @@ void main() {
       (TriageAction.trash, (r) => r.right < 0, Icons.delete_outline_rounded),
       (TriageAction.done, (r) => r.left > 390, Icons.check_rounded),
       (TriageAction.unsub, (r) => r.top > 350, Icons.block_rounded),
+      (TriageAction.star, (r) => r.top > 350, Icons.star_rounded),
     ]) {
       testWidgets('Undo of ${action.name} slides the card back in',
           (tester) async {

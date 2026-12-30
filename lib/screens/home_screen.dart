@@ -46,6 +46,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   static const String _keyPrivacySeen = 'siftor_privacy_seen_v1';
   static const String _keySyncPref = 'siftor_sync_gmail_v1';
   static const String _keyMuted = 'siftor_muted_senders_v1';
+  static const String _keyProgressDate = 'siftor_progress_date_v1';
+  static const String _keyProgressToday = 'siftor_progress_today_v1';
+  static const String _keyProgressTotal = 'siftor_progress_total_v1';
+
+  static String _todayString() {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
 
   static String _gestureGuideKey(String email) =>
       'hasSeenGestureGuide_${email.trim().toLowerCase()}';
@@ -87,6 +97,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
   String? _nextPageToken;
   bool _syncGmailActions = true;
   List<String> _mutedSenders = [];
+  String _progressDate = '';
+  int _clearedToday = 0;
+  int _clearedTotal = 0;
+  int _sessionCleared = 0;
+  bool _milestone10Shown = false;
   int _gmailFetchGen = 0;
 
   bool get _isSignedIn => _gmailEmail != null;
@@ -137,15 +152,44 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final seen = prefs.getBool(_keyPrivacySeen) ?? false;
     final sync = prefs.getBool(_keySyncPref) ?? true;
     final muted = prefs.getStringList(_keyMuted) ?? const <String>[];
+    final today = _todayString();
+    final savedDate = prefs.getString(_keyProgressDate) ?? '';
+    final clearedToday =
+        savedDate == today ? (prefs.getInt(_keyProgressToday) ?? 0) : 0;
+    final clearedTotal = prefs.getInt(_keyProgressTotal) ?? 0;
 
     setState(() {
       _prefs = prefs;
       _hasSeenPrivacy = seen;
       _syncGmailActions = sync;
       _mutedSenders = List<String>.from(muted);
+      _progressDate = today;
+      _clearedToday = clearedToday;
+      _clearedTotal = clearedTotal;
     });
 
     await _restoreGmailSession();
+  }
+
+  /// Records a delta in cleared emails for local session progress.
+  /// Returns true on the single action that crosses 10 cleared this session.
+  bool _recordCleared(int delta) {
+    final today = _todayString();
+    if (_progressDate != today) {
+      _progressDate = today;
+      _clearedToday = 0;
+    }
+    _clearedToday = math.max(0, _clearedToday + delta);
+    _clearedTotal = math.max(0, _clearedTotal + delta);
+    _sessionCleared = math.max(0, _sessionCleared + delta);
+    _prefs?.setString(_keyProgressDate, _progressDate);
+    _prefs?.setInt(_keyProgressToday, _clearedToday);
+    _prefs?.setInt(_keyProgressTotal, _clearedTotal);
+    if (delta > 0 && !_milestone10Shown && _sessionCleared >= 10) {
+      _milestone10Shown = true;
+      return true;
+    }
+    return false;
   }
 
   Future<void> _restoreGmailSession() async {
@@ -616,6 +660,8 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
               isLoadingGmail: _isLoadingGmail,
               syncGmailActions: _syncGmailActions,
               mutedSenders: _mutedSenders,
+              clearedToday: _clearedToday,
+              clearedTotal: _clearedTotal,
               onUnmuteSender: (sender) {
                 _handleUnmute(sender);
                 setModalState(() {});
@@ -758,16 +804,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     required bool isBulk,
   }) async {
     if (emails.isEmpty) return;
-    if (action == TriageAction.star) {
-      for (final email in emails) {
-        unawaited(_handleToggleStar(email, showToast: true));
-      }
-      return;
-    }
     final targetIds = emails.map((e) => e.id).toSet();
     final shouldSyncGmail = _sourceMode == DataSourceMode.gmail &&
         _syncGmailActions &&
         (action == TriageAction.done ||
+            action == TriageAction.star ||
             action == TriageAction.unsub ||
             action == TriageAction.trash) &&
         emails.any((e) => e.gmailId != null);
@@ -791,6 +832,13 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       if (action == TriageAction.done) {
         _archivedEmails = [
           ...emails,
+          ..._archivedEmails.where((e) => !targetIds.contains(e.id)),
+        ];
+      } else if (action == TriageAction.star) {
+        _archivedEmails = [
+          ...emails.map(
+            (e) => e.copyWith(item: e.item.copyWith(isStarred: true)),
+          ),
           ..._archivedEmails.where((e) => !targetIds.contains(e.id)),
         ];
       } else if (action == TriageAction.later) {
@@ -830,6 +878,7 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         emails,
         (e, gmailId) => switch (action) {
           TriageAction.done => _gmailService.markAsRead(gmailId),
+          TriageAction.star => _gmailService.starAndMarkAsRead(gmailId),
           TriageAction.trash => _gmailService.trashMessage(gmailId),
           _ => _gmailService.archiveMessage(gmailId),
         },
@@ -853,10 +902,12 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       // Put back only the emails that failed, and the other emails from senders
       // that are not muted now. The user can swipe other cards and load more
       // emails while Gmail works.
-      final failedIds = failed.map((e) => e.id).toSet();
+      final failedById = {for (final e in failed) e.id: e};
+      final failedIds = failedById.keys.toSet();
       setState(() {
         final moved = [
-          ..._triagedEmails.where((e) => failedIds.contains(e.id)),
+          for (final e in _triagedEmails)
+            if (failedById.containsKey(e.id)) failedById[e.id]!,
           ..._activeEmails.where(
             (e) => notMuted.contains(e.senderEmail.toLowerCase()),
           ),
@@ -878,6 +929,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       }
     }
 
+    final hitMilestone =
+        action != TriageAction.later && _recordCleared(completed.length);
+    final milestoneSuffix =
+        hitMilestone ? ' · 10 cleared — solid session.' : '';
+
     setState(() {
       _history = [
         HistoryBatch(
@@ -896,15 +952,25 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
 
     if (failed.isNotEmpty) {
       _showToast(
-        '${failed.length} of ${emails.length} emails did not change · $syncError',
+        '${failed.length} of ${emails.length} emails did not change · $syncError$milestoneSuffix',
         ToastTone.unsub,
       );
     } else if (action == TriageAction.done) {
       _showToast(
-        isBulk
-            ? 'Marked ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} as read${shouldSyncGmail ? ' in Gmail' : ''}'
-            : 'Marked as read · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
+        (isBulk
+                ? 'Marked ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} as read${shouldSyncGmail ? ' in Gmail' : ''}'
+                : 'Marked as read · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}') +
+            milestoneSuffix,
         ToastTone.done,
+        canUndo: true,
+      );
+    } else if (action == TriageAction.star) {
+      _showToast(
+        (isBulk
+                ? 'Starred & marked ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} as read${shouldSyncGmail ? ' in Gmail' : ''}'
+                : 'Starred & marked as read · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}') +
+            milestoneSuffix,
+        ToastTone.star,
         canUndo: true,
       );
     } else if (action == TriageAction.later) {
@@ -917,9 +983,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       );
     } else if (action == TriageAction.trash) {
       _showToast(
-        isBulk
-            ? 'Moved ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} to Trash'
-            : 'Moved to Trash · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}',
+        (isBulk
+                ? 'Moved ${emails.length} ${emails.length == 1 ? 'email' : 'emails'} to Trash'
+                : 'Moved to Trash · ${emails.first.senderName}${shouldSyncGmail ? ' (Gmail)' : ''}') +
+            milestoneSuffix,
         ToastTone.unsub,
         canUndo: true,
       );
@@ -927,9 +994,10 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
       final unsubUrl = !isBulk ? emails.first.unsubscribeUrl : null;
       final senderCount = _sendersOf(emails).length;
       _showToast(
-        isBulk
-            ? 'Muted $senderCount ${senderCount == 1 ? 'sender' : 'senders'}'
-            : 'Muted · ${emails.first.senderName}',
+        (isBulk
+                ? 'Muted $senderCount ${senderCount == 1 ? 'sender' : 'senders'}'
+                : 'Muted · ${emails.first.senderName}') +
+            milestoneSuffix,
         ToastTone.unsub,
         canUndo: true,
         actionLabel: unsubUrl != null ? 'Unsub link' : null,
@@ -1014,6 +1082,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
           TriageAction.done => e.item.isUnread
               ? _gmailService.markAsUnread(gmailId)
               : Future<void>.value(),
+          TriageAction.star => _gmailService.restoreStarAndReadState(
+              gmailId,
+              wasStarred: e.item.isStarred,
+              wasUnread: e.item.isUnread,
+            ),
           TriageAction.trash => _gmailService.untrashMessage(gmailId),
           _ => _gmailService.unarchiveMessage(gmailId),
         },
@@ -1031,6 +1104,9 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     final unmuted = last.addedMutedSenders.toSet().difference(
           _sendersOf(failed),
         );
+    if (last.action != TriageAction.later) {
+      _recordCleared(-restored.length);
+    }
     setState(() {
       // Find the batch by its ID. A swipe during the request adds a new batch
       // in front of it.
@@ -1225,12 +1301,16 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
     _prefetchVisibleBodies();
     _maybeLoadMoreGmail();
 
+    final hitMilestone = _recordCleared(1);
+    final milestoneSuffix =
+        hitMilestone ? ' · 10 cleared — solid session.' : '';
     _showToast(
-      !isLive
-          ? 'Demo reply to ${email.senderName} · Nothing was sent'
-          : archivedInGmail
-              ? 'Sent via Gmail to ${email.senderName}'
-              : 'Sent to ${email.senderName} · Still in your Gmail inbox',
+      (!isLive
+              ? 'Demo reply to ${email.senderName} · Nothing was sent'
+              : archivedInGmail
+                  ? 'Sent via Gmail to ${email.senderName}'
+                  : 'Sent to ${email.senderName} · Still in your Gmail inbox') +
+          milestoneSuffix,
       ToastTone.done,
       canUndo: !isLive,
     );
@@ -1367,8 +1447,11 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
         ..._history,
       ];
     });
+    final hitMilestone = _recordCleared(1);
+    final milestoneSuffix =
+        hitMilestone ? ' · 10 cleared — solid session.' : '';
     _showToast(
-      'Marked as read · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}',
+      'Marked as read · ${email.senderName}${shouldSync ? ' (Gmail)' : ''}$milestoneSuffix',
       ToastTone.done,
       canUndo: true,
     );
@@ -1721,6 +1804,14 @@ class _SiftorHomeScreenState extends State<SiftorHomeScreen> {
                                                   isBulk: false,
                                                 ),
                                                 isLoadingMore: _isLoadingMore,
+                                                hasMore: _nextPageToken != null,
+                                                pageSize: _gmailPageSize,
+                                                onLoadMore: () =>
+                                                    _maybeLoadMoreGmail(
+                                                  force: true,
+                                                ),
+                                                onBackToStack: () =>
+                                                    _switchView(ViewMode.stack),
                                                 onNearBottom: () =>
                                                     _maybeLoadMoreGmail(
                                                         force: true),

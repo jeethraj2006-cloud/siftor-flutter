@@ -98,6 +98,22 @@ class _ActionTrackingFakeGmail extends GmailService {
   }
 
   @override
+  Future<void> starAndMarkAsRead(String gmailId) async {
+    if (failStar) throw const GmailAuthException('star failed');
+    events.add('starRead:$gmailId');
+  }
+
+  @override
+  Future<void> restoreStarAndReadState(
+    String gmailId, {
+    required bool wasStarred,
+    required bool wasUnread,
+  }) async {
+    if (failStar) throw const GmailAuthException('star failed');
+    events.add('restoreStarRead:$gmailId:s=$wasStarred:u=$wasUnread');
+  }
+
+  @override
   Future<void> trashMessage(String gmailId) async =>
       events.add('trash:$gmailId');
 
@@ -172,7 +188,7 @@ void main() {
   });
 
   testWidgets(
-      'Swipe down stars optimistically, keeps card in stack, syncs List, and rolls back on error',
+      'Swipe down stars & marks as read, advances stack, Undo reverses both, and List star stays interactive',
       (tester) async {
     final service = _ActionTrackingFakeGmail();
     await _openGmail(tester, service);
@@ -182,30 +198,44 @@ void main() {
     expect(find.byTooltip('Star email'), findsNothing);
     expect(find.byTooltip('Move to Trash'), findsOneWidget); // Bottom bar only
 
-    // Swipe down on the card header to star Alpha.
+    // Swipe down on the card header -> star & mark as read, advancing to Beta.
     await tester.drag(find.text('Alpha Subject'), const Offset(0, 150));
     await _settle(tester);
-    expect(find.text('Alpha Subject'), findsOneWidget);
-    expect(find.byIcon(Icons.star_rounded), findsWidgets);
-    expect(service.events, ['star:m1:true']);
+    expect(service.events, ['starRead:m1']);
+    expect(find.text('Beta Subject'), findsOneWidget);
+    expect(find.textContaining('Starred & marked as read'), findsOneWidget);
 
-    // Swipe down again with failure -> rolls back to previous state (starred).
+    // Undo restores Alpha and reverses BOTH star and unread state.
+    await tester.tap(find.byIcon(Icons.undo_rounded).first);
+    await _settle(tester);
+    expect(service.events, [
+      'starRead:m1',
+      'restoreStarRead:m1:s=false:u=true',
+    ]);
+    expect(find.text('Alpha Subject'), findsOneWidget);
+
+    // Failed swipe down rolls back card to stack without leaving it starred.
     service.failStar = true;
     await tester.drag(find.text('Alpha Subject'), const Offset(0, 150));
     await _settle(tester);
     expect(find.text('star failed'), findsOneWidget);
+    expect(find.text('Alpha Subject'), findsOneWidget);
 
-    // List View shows both rows starred and keeps Star button interactive.
+    // List View keeps Star button interactive (Alpha unstarred, Beta starred).
     service.failStar = false;
     await tester.tap(find.text('LIST'));
     await _settle(tester);
-    expect(find.byIcon(Icons.star_rounded), findsNWidgets(2));
-
-    await tester.tap(find.byIcon(Icons.star_rounded).last);
-    await _settle(tester);
-    expect(service.events, ['star:m1:true', 'star:m2:false']);
     expect(find.byIcon(Icons.star_outline_rounded), findsOneWidget);
     expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.star_rounded).first);
+    await _settle(tester);
+    expect(service.events, [
+      'starRead:m1',
+      'restoreStarRead:m1:s=false:u=true',
+      'star:m2:false',
+    ]);
+    expect(find.byIcon(Icons.star_outline_rounded), findsNWidgets(2));
   });
 
   testWidgets('Trash moves email to Gmail Trash and Undo untrashing restores it',
@@ -255,12 +285,18 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     await _settle(tester);
 
-    // Swipe down on the card header stars locally (blue star indicator appears).
+    // Swipe down on the card header stars & marks as read locally, advancing to Beta.
     final headerPoint = tester.getTopLeft(find.byTooltip('Unsubscribe / Mute sender')) -
         const Offset(80, 0);
     await tester.dragFrom(headerPoint, const Offset(0, 150));
     await _settle(tester);
-    // Both Alpha (newly starred locally) and Beta (initially starred) show Starred.
+    expect(find.text('Beta Subject'), findsOneWidget);
+    expect(find.textContaining('Starred & marked as read'), findsOneWidget);
+
+    // Undo brings Alpha back unstarred locally without hitting Gmail API.
+    await tester.tap(find.byIcon(Icons.undo_rounded).first);
+    await _settle(tester);
+    expect(find.text('Alpha Subject'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (w) =>
@@ -268,7 +304,7 @@ void main() {
             w.icon == Icons.star_rounded &&
             w.semanticLabel == 'Starred',
       ),
-      findsNWidgets(2),
+      findsOneWidget, // Beta only; Alpha reverted
     );
 
     await tester.tap(find.byIcon(Icons.delete_outline_rounded));

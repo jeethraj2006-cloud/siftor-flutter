@@ -155,6 +155,63 @@ void main() {
       expect(calls.last, contains('"addLabelIds":["INBOX"]'));
     });
 
+    test('starAndMarkAsRead adds STARRED and removes UNREAD in one call',
+        () async {
+      final calls = <String>[];
+      await withGmail((request) async {
+        calls.add('${request.url.pathSegments.last} ${request.body}');
+        return _json({'id': 'm1'});
+      }, (service) => service.starAndMarkAsRead('m1'));
+      expect(calls, hasLength(1));
+      expect(calls.single, startsWith('modify'));
+      expect(calls.single, contains('"addLabelIds":["STARRED"]'));
+      expect(calls.single, contains('"removeLabelIds":["UNREAD"]'));
+      expect(calls.single, isNot(contains('INBOX')));
+    });
+
+    test('restoreStarAndReadState reverses pre-swipe labels in one call',
+        () async {
+      Future<List<String>> run({
+        required bool wasStarred,
+        required bool wasUnread,
+      }) async {
+        final calls = <String>[];
+        await withGmail((request) async {
+          calls.add(request.body);
+          return _json({'id': 'm1'});
+        }, (service) {
+          return service.restoreStarAndReadState(
+            'm1',
+            wasStarred: wasStarred,
+            wasUnread: wasUnread,
+          );
+        });
+        return calls;
+      }
+
+      // Unstarred + unread -> add UNREAD, remove STARRED.
+      final a = await run(wasStarred: false, wasUnread: true);
+      expect(a, hasLength(1));
+      expect(a.single, contains('"addLabelIds":["UNREAD"]'));
+      expect(a.single, contains('"removeLabelIds":["STARRED"]'));
+
+      // Starred + unread -> only add UNREAD.
+      final b = await run(wasStarred: true, wasUnread: true);
+      expect(b, hasLength(1));
+      expect(b.single, contains('"addLabelIds":["UNREAD"]'));
+      expect(b.single, isNot(contains('STARRED')));
+
+      // Unstarred + read -> only remove STARRED.
+      final c = await run(wasStarred: false, wasUnread: false);
+      expect(c, hasLength(1));
+      expect(c.single, contains('"removeLabelIds":["STARRED"]'));
+      expect(c.single, isNot(contains('UNREAD')));
+
+      // Already starred + read -> no-op.
+      final d = await run(wasStarred: true, wasUnread: false);
+      expect(d, isEmpty);
+    });
+
     test('a deleted message does not stop the inbox load', () async {
       await withGmail((request) async {
         final path = request.url.path;

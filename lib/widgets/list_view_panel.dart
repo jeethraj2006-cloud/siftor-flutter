@@ -24,6 +24,10 @@ class ListViewPanel extends StatefulWidget {
     this.onTrash,
     this.onNearBottom,
     this.isLoadingMore = false,
+    this.hasMore = false,
+    this.pageSize = 50,
+    this.onLoadMore,
+    this.onBackToStack,
   });
 
   final List<ScoredEmail> emails;
@@ -39,6 +43,10 @@ class ListViewPanel extends StatefulWidget {
   final ValueChanged<ScoredEmail>? onTrash;
   final VoidCallback? onNearBottom;
   final bool isLoadingMore;
+  final bool hasMore;
+  final int pageSize;
+  final VoidCallback? onLoadMore;
+  final VoidCallback? onBackToStack;
 
   @override
   State<ListViewPanel> createState() => _ListViewPanelState();
@@ -46,6 +54,7 @@ class ListViewPanel extends StatefulWidget {
 
 class _ListViewPanelState extends State<ListViewPanel> {
   late final TextEditingController _searchController;
+  bool _starredOnly = false;
 
   @override
   void initState() {
@@ -91,7 +100,9 @@ class _ListViewPanelState extends State<ListViewPanel> {
   Widget build(BuildContext context) {
     final c = SiftorColors.of(context);
     final normalized = widget.searchQuery.trim().toLowerCase();
-    final filtered = widget.emails.where((e) => _matches(e, normalized)).toList();
+    final filtered = widget.emails
+        .where((e) => (!_starredOnly || e.isStarred) && _matches(e, normalized))
+        .toList();
     final filteredIds = filtered.map((e) => e.id).toSet();
     final visibleSelected = widget.selectedIds.intersection(filteredIds);
     final allSelected =
@@ -163,7 +174,9 @@ class _ListViewPanelState extends State<ListViewPanel> {
                   if (widget.selectedIds.isNotEmpty) {
                     final nextNorm = next.trim().toLowerCase();
                     final nextVisible = widget.emails
-                        .where((e) => _matches(e, nextNorm))
+                        .where((e) =>
+                            (!_starredOnly || e.isStarred) &&
+                            _matches(e, nextNorm))
                         .map((e) => e.id)
                         .toSet();
                     final pruned = widget.selectedIds.intersection(nextVisible);
@@ -211,6 +224,63 @@ class _ListViewPanelState extends State<ListViewPanel> {
                 ),
               ),
             ),
+
+            if (_starredOnly) ...[
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Material(
+                  color: c.star.withValues(alpha: c.isDark ? 0.16 : 0.10),
+                  borderRadius: BorderRadius.circular(999),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _starredOnly = false);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: c.star.withValues(alpha: 0.45),
+                          width: 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.star_rounded,
+                            size: 13,
+                            color: c.starText,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'STARRED ONLY',
+                            style: SiftorTypography.mono(
+                              size: 10,
+                              weight: FontWeight.w600,
+                              letterSpacing: 0.7,
+                              color: c.starText,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.close_rounded,
+                            size: 13,
+                            color: c.starText,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
 
             if (filtered.isNotEmpty)
               Row(
@@ -263,48 +333,94 @@ class _ListViewPanelState extends State<ListViewPanel> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: c.border, width: 1),
                       ),
-                      child: Icon(Icons.search_off_rounded, color: c.textMuted),
+                      child: Icon(
+                        _starredOnly
+                            ? Icons.star_outline_rounded
+                            : Icons.search_off_rounded,
+                        color: c.textMuted,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'No emails match your search',
+                      _starredOnly && normalized.isEmpty
+                          ? 'No starred emails yet'
+                          : 'No emails match your search',
                       style:
                           SiftorTypography.serif(size: 24, color: c.textPrimary),
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Try searching by sender name, address, subject, or badge like Urgent or Newsletter.',
+                      _starredOnly && normalized.isEmpty
+                          ? 'Swipe down on any card in Stack or tap a star icon to save important mail here.'
+                          : 'Try searching by sender name, address, subject, or badge like Urgent or Newsletter.',
                       style:
                           SiftorTypography.sans(size: 13.5, color: c.textMuted),
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 18),
-                    Material(
-                      color: c.accent,
-                      borderRadius: BorderRadius.circular(8),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          widget.onSearchQueryChange('');
-                          widget.onClearSelection();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 11,
-                          ),
-                          child: Text(
-                            'CLEAR SEARCH',
-                            style: SiftorTypography.mono(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              color: SiftorColors.paperOffWhite,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (normalized.isNotEmpty || _starredOnly)
+                          Material(
+                            color: c.accent,
+                            borderRadius: BorderRadius.circular(8),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                if (_starredOnly) {
+                                  setState(() => _starredOnly = false);
+                                }
+                                widget.onSearchQueryChange('');
+                                widget.onClearSelection();
+                              },
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 40),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 11,
+                                  ),
+                                  child: Center(
+                                    widthFactor: 1,
+                                    child: Text(
+                                      'CLEAR SEARCH',
+                                      style: SiftorTypography.mono(
+                                        size: 11,
+                                        weight: FontWeight.w600,
+                                        color: SiftorColors.paperOffWhite,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
+                        if (!_starredOnly)
+                          _ListRecoveryButton(
+                            label: 'VIEW STARRED',
+                            icon: Icons.star_outline_rounded,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _starredOnly = true);
+                              widget.onSearchQueryChange('');
+                              widget.onClearSelection();
+                            },
+                          ),
+                        if (widget.onBackToStack != null)
+                          _ListRecoveryButton(
+                            label: 'BACK TO STACK',
+                            icon: Icons.layers_outlined,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              widget.onBackToStack!();
+                            },
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -408,6 +524,59 @@ class _ListViewPanelState extends State<ListViewPanel> {
                           color: c.textMuted,
                         ),
                       ),
+                    ),
+                  ],
+                ),
+              )
+            else if (widget.hasMore && widget.onLoadMore != null)
+              Container(
+                margin: const EdgeInsets.only(top: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: c.border, width: 1),
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'MORE UNREAD IN GMAIL',
+                      style: SiftorTypography.mono(
+                        size: 10,
+                        weight: FontWeight.w500,
+                        letterSpacing: 0.7,
+                        color: c.textMuted,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (widget.onBackToStack != null)
+                          _ListRecoveryButton(
+                            label: 'BACK TO STACK',
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              widget.onBackToStack!();
+                            },
+                          ),
+                        _ListRecoveryButton(
+                          label: 'LOAD NEXT ${widget.pageSize}',
+                          accent: true,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            widget.onLoadMore!();
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -781,6 +950,66 @@ class _BulkButton extends StatelessWidget {
                     size: 9.5,
                     weight: FontWeight.w600,
                     letterSpacing: 0.4,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ListRecoveryButton extends StatelessWidget {
+  const _ListRecoveryButton({
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.accent = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final IconData? icon;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SiftorColors.of(context);
+    final fg = accent ? SiftorColors.paperOffWhite : c.textPrimary;
+    return Material(
+      color: accent ? c.accent : c.surfaceDeep,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: accent ? c.accent : c.border,
+              width: 1,
+            ),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 14, color: fg),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  label,
+                  style: SiftorTypography.mono(
+                    size: 10.5,
+                    weight: FontWeight.w600,
+                    letterSpacing: 0.5,
                     color: fg,
                   ),
                 ),

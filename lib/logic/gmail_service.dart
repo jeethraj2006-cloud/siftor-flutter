@@ -705,6 +705,41 @@ class GmailService {
     });
   }
 
+  /// Stars the message and marks it as read in a single Gmail API call,
+  /// keeping the INBOX label intact.
+  Future<void> starAndMarkAsRead(String gmailId) async {
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(
+          addLabelIds: const ['STARRED'],
+          removeLabelIds: const ['UNREAD'],
+        ),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
+  /// Restores a message's pre-swipe STARRED and UNREAD labels in a single
+  /// Gmail API call. No-ops when the message was already starred and read.
+  Future<void> restoreStarAndReadState(
+    String gmailId, {
+    required bool wasStarred,
+    required bool wasUnread,
+  }) async {
+    if (wasStarred && !wasUnread) return;
+    await _withApi((api) async {
+      await api.users.messages.modify(
+        gmail.ModifyMessageRequest(
+          addLabelIds: wasUnread ? const ['UNREAD'] : null,
+          removeLabelIds: wasStarred ? null : const ['STARRED'],
+        ),
+        'me',
+        gmailId,
+      );
+    });
+  }
+
   Future<void> trashMessage(String gmailId) async {
     await _withApi((api) async {
       await api.users.messages.trash('me', gmailId);

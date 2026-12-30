@@ -137,15 +137,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     if (pending != null && _exitDirection == null && widget.cards.isNotEmpty) {
       final top = widget.cards.first;
       if (top.id == pending.emailId) {
-        if (pending.direction == TriageAction.star) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            widget.onClearPendingExit();
-            widget.onSwipeCommit(top, TriageAction.star);
-          });
-        } else {
-          _commitAnimatedExit(top, pending.direction);
-        }
+        _commitAnimatedExit(top, pending.direction);
       } else {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) widget.onClearPendingExit();
@@ -194,8 +186,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       TriageAction.done => Offset(size.width * 1.35, 36),
       TriageAction.later => Offset(-size.width * 1.35, 36),
       TriageAction.trash => Offset(-size.width * 1.35, 36),
-      TriageAction.unsub => Offset(0, size.height * 0.95),
-      TriageAction.star => Offset.zero,
+      TriageAction.unsub || TriageAction.star => Offset(0, size.height * 0.95),
       TriageAction.replied => Offset(size.width * 1.35, 36),
     };
   }
@@ -293,9 +284,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
         commits(-_dragOffset.dx, -vx, _horizontalThreshold, 780)) {
       _commitAnimatedExit(top, TriageAction.trash);
     } else if (downAxis && commits(_dragOffset.dy, vy, _downThreshold, 820)) {
-      HapticFeedback.mediumImpact();
-      widget.onSwipeCommit(top, TriageAction.star);
-      _springBack();
+      _commitAnimatedExit(top, TriageAction.star);
     } else {
       _springBack();
     }
@@ -317,7 +306,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
     final _SwipeProgress stamps = switch (_exitDirection) {
       TriageAction.done => (right: 1, left: 0, down: 0),
       TriageAction.trash || TriageAction.later => (right: 0, left: 1, down: 0),
-      TriageAction.unsub => (right: 0, left: 0, down: 1),
+      TriageAction.unsub || TriageAction.star => (right: 0, left: 0, down: 1),
       _ => drag,
     };
 
@@ -353,8 +342,7 @@ class _SwipeCardDeckState extends State<SwipeCardDeck>
       _ when !isTop => 0.0,
       null => _dragOffset.dx * 0.00075,
       TriageAction.later || TriageAction.trash => -0.26 * _animController.value,
-      TriageAction.unsub => 0.04 * _animController.value,
-      TriageAction.star => 0.0,
+      TriageAction.unsub || TriageAction.star => 0.04 * _animController.value,
       _ => 0.26 * _animController.value,
     };
 
